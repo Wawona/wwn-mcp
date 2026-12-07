@@ -1,10 +1,26 @@
 # iOS minimum OS and latest SDK
 
-User decision, 2026-11-10: Wawona builds with Xcode 27 and SDK 27 only.
-Xcode 27 accepts iOS deployment targets from **15.0**, so every Wawona
-iOS/iPadOS app (App Store, TestFlight, Sileo `.deb`, TrollStore `.tipa`,
-simulator) targets 15.0. iOS 13 and 14 can no longer be built and are not
-supported. This supersedes the 2026-09-30 13.0 policy and older skill text.
+**Owner decision, 2026-12-07 (supersedes the 2026-11-10 15.0 text below):**
+iOS / iPadOS floor is **13.0** on every channel; macOS floor is **26.0**
+(KosmicKrisp only, no MoltenVK in the macOS bundle).
+
+Measured 2026-12-07 on iPhoneOS SDK 27.2: `clang -mios-version-min=13.0`
+and `swiftc -target arm64-apple-ios13.0` both link and emit `minos 13.0`.
+The old claim "Xcode 27 accepts deployment targets from 15.0 only" is false
+for the compilers.
+
+State: Rust slices (`xtask/src/slices.rs`) are at 13.0. The Exact iOS host
+still floors at 17.0 (`host/apple/intents.mjs` `floor`, `build.mjs` /
+`assets.mjs` / `car.mjs` defaults, about 107 iOS 14-17 availability guards).
+`xtask/src/artifact/ios.rs` `MINIMUM` stays 15.0 until Exact is ported; flip
+it to 13.0 in that same change. Do not claim an iOS 13 IPA before then.
+
+Vulkan has no user picker on macOS / iOS / visionOS. Rust
+`settings_catalog::forced_vulkan_icd` (via `wawona_bridge::forced_host_icd_name`)
+picks KosmicKrisp on OS 26+, MoltenVK below. Swift reads
+`wawona_settings_forced_vulkan_icd`.
+
+Historical (2026-11-10): Wawona targeted 15.0 on every iOS channel.
 
 Use the latest installed iPhoneOS SDK. When a newer SDK is available,
 validate it and use it. Never downgrade the SDK to reach an older minimum.
