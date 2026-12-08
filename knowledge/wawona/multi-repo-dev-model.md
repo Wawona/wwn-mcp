@@ -54,8 +54,8 @@ Wawona development is split across the **Wawona GitHub organization**
 | Change | Repo |
 |--------|------|
 | zsh exec patch, RootFS | `wwn-zsh` |
-| Weston patches | `wwn-weston` |
-| Niri recipe | `wwn-niri` |
+| Weston recipe (guest only) | `repo.wawona.io` `catalog/deb/gui/weston` |
+| Niri recipe (guest only) | `repo.wawona.io` `catalog/deb/gui/niri` |
 | iland / ANGLE / ICDs | `iLand` |
 | kmscube | `wwn-kmscube` |
 | waypipe-rs | `wwn-waypipe` |

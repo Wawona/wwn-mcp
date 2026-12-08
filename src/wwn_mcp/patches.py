@@ -35,12 +35,9 @@ _PATCH_SOURCE_NAMES = frozenset({
     "wawona-git",
     "wwn-toolchain",
     "wwn-zsh",
-    "wwn-weston",
     "iLand",
     "wwn-waypipe",
     "wwn-coreutils",
-    "wwn-foot",
-    "wwn-fastfetch",
     "wwn-apt",
 })
 

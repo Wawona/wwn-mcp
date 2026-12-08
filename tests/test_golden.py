@@ -65,7 +65,7 @@ def test_contribute_capability_gates():
     assert where_to_edit("ANGLE ownership")["repo"] == "iLand"
     assert where_to_edit("IPHONEOS_DEPLOYMENT_TARGET")["repo"] == "wwn-toolchain"
     assert where_to_edit("iOS minimum OS version")["repo"] == "wwn-toolchain"
-    assert where_to_edit("niri recipe")["repo"] == "wwn-niri"
+    assert where_to_edit("niri recipe")["repo"] == "repo.wawona.io"
     assert where_to_edit("zsh patch")["repo"] == "wwn-zsh"
     assert where_to_edit("Path B claim-ok")["repo"] == "wwn-iowatchdog"
     assert where_to_edit("igettyd F7 overlay")["repo"] == "wwn-igetty"
@@ -84,7 +84,8 @@ def test_contribute_capability_gates():
     assert "Relay" in get_capability("ios", "desktop")["note"]
     repos = {r["repo"] for r in list_repos()}
     assert "Relay" in repos
-    assert "wwn-niri" in repos and "wwn-kmscube" in repos and "Wawona" in repos
+    assert "wwn-niri" not in repos and "wwn-weston" not in repos and "Wawona" in repos
+    assert where_to_edit("weston patch")["repo"] == "repo.wawona.io"
     assert "wwn-igetty" in repos and "wwn-iowatchdog" in repos
     assert "repo.wawona.io" in repos
     assert where_to_edit("repo.wawona.io wasm catalog")["repo"] == "repo.wawona.io"

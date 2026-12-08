@@ -38,7 +38,7 @@ path, so moving recipes out of the monorepo does not break the build graph.
 - **`list_patches()`**. Scans `dependencies/` in Wawona + all `wwn-*` corpus
   sources; returns repo-qualified paths.
 - **`get_patch("zsh")`**. Resolves by software name (disambiguates if needed).
-- **`get_patch("wwn-weston/weston")`**. Repo-qualified lookup.
+- **`get_patch("zsh")`**. Repo-qualified lookup.
 - **`read_document("wwn-zsh/dependencies/libs/zsh/patches/patch-zsh-exec.py")`**
  . Read the live patch script from the indexed corpus.
 
@@ -47,7 +47,7 @@ path, so moving recipes out of the monorepo does not break the build graph.
 | Software | Repo | Key patch artifacts |
 |----------|------|---------------------|
 | zsh | wwn-zsh | `patch-zsh-exec.py` (no fork/exec on Apple mobile) |
-| Weston terminal | wwn-weston | `terminal-patches/patch-terminal.py`, `compositor-apple-mobile.nix` |
+| Weston terminal (retired; guest only) | repo.wawona.io catalog | `terminal-patches/patch-terminal.py`, `compositor-apple-mobile.nix` |
 | waypipe | wwn-waypipe | `patch-waypipe-source.sh`, `waypipe-patched-src.nix` |
 | coreutils | wwn-coreutils | `patch-coreutils-source.sh`, `multicall.nix` |
 | iland shims | iLand | upstream/shims/* (not a single patch file. Vendored compat layer) |

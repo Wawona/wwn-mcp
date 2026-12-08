@@ -17,7 +17,7 @@ not the Wawona integration monorepo (`Wawona/Wawona`).
 | zsh recipes, `patch-zsh-exec.py`, RootFS | **wwn-zsh** |
 | `wawona-pty`, `wawona-dispatch.c` | **wwn-toolchain** |
 | uutils coreutils multicall / patched-src | **wwn-coreutils** |
-| Weston terminal spawn patch | **wwn-weston** |
+| Weston terminal spawn patch | **retired** (Wawona bundles no clients) |
 | fastfetch recipes + Apple-mobile patches | **wwn-fastfetch** |
 | App Store module catalog, `apt` CLI (StoreKit + ODR) | **wwn-apt** |
 | Rootfs manager, xcode-prebuild, xcodegen | **Wawona** (integration) |

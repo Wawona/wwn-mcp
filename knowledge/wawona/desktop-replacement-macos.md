@@ -27,8 +27,8 @@ Android Home/LockScreen is still planned.
 | IOWatchdog Path B | `wwn-iowatchdog` | Sticky Disable ACK before unloading `watchdogd` |
 | VTs / getty | `wwn-igetty` | `igettyd`, Doorman PAM console, F1-F9. Not a Machines profile |
 | SIP + Settings + Take Over | `Wawona` L4 | `WWNSipStatus`, `WWNDesktopReplacementController`, `WWNWaypipeRunner` |
-| Session weston DRM | `wwn-weston` | `--backend=drm` over iland |
-| Session niri DRM | `wwn-niri` | `NIRI_BACKEND=tty` after Classic |
+| Session weston DRM | guest weston (`repo.wawona.io` catalog) | `--backend=drm` over iland |
+| Session niri DRM | guest niri (`repo.wawona.io` catalog) | `NIRI_BACKEND=tty` after Classic |
 
 Helper at `/Library/Application Support/Wawona/run-modeb.sh` is a **copy**.
 A new nix store path does nothing for Take Over until
