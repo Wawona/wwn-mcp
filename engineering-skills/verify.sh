@@ -14,9 +14,11 @@ run() {
 }
 
 run "$here/check.sh"
+run "$here/discover-rules.sh"
 run "$here/fixture-verify.sh"
 run "$here/adversarial-verify.sh"
 run "$here/validate-sifr-record.sh" "$here/adversarial/samples/A-shared-sifr.json"
+run "$here/validate-port-patch-record.sh" "$here/templates/port-patch-shared-egl-darwin.example.json"
 
 if [ "$fail" -eq 0 ]; then
   echo "ok verify.sh"

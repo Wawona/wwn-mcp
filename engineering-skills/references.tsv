@@ -1,0 +1,8 @@
+# Optional tools and doc anchors rendered into SKILL.md (pipe-separated per skill).
+skill	tools	references
+metal-correctness	Instruments (present trace); WWNIlandPresenter callback logs	docs/agent-rules/wawona-nested-compositor-cursor.md
+dependency-closure	otool -L; DYLD_PRINT_LIBRARIES=1 (diagnostic only)	docs/compilation.md
+egl-infrastructure	EGL diagnostic client; WAYLAND_DEBUG=1	wwn-mcp knowledge egl / iLand EGL
+xkb-correctness	native Wayland keymap probe client; xkb-diag (Ports)	docs/keyboard-layouts.md; engineering-skills/defects.json AA.04b.1a
+cross-toolkit-validation	two catalog clients or GTK+Qt smoke	wawona-port-fidelity
+shared-infrastructure-first	validate-sifr-record.sh; validate-port-patch-record.sh	.cursor/skills/eng/PROCEDURE.md

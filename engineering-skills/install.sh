@@ -37,6 +37,7 @@ skills_root="$workspace/.cursor/skills"
 eng_dest="$skills_root/eng"
 manifest="$eng_dest/install-manifest.json"
 repos="Ports exact Wawona iLand"
+rules_to_link="shared-infrastructure-first.mdc"
 
 catalog_hash() {
   if command -v shasum >/dev/null 2>&1; then
@@ -92,7 +93,7 @@ for skill_dir in "$skills_root"/*; do
 done
 
 run mkdir -p "$eng_dest"
-for f in catalog.tsv PROCEDURE.md PROVENANCE.md defects.json procedures.tsv render.sh check.sh verify.sh fixture-verify.sh adversarial-verify.sh validate-sifr-record.sh README.md; do
+for f in catalog.tsv PROCEDURE.md PROVENANCE.md defects.json procedures.tsv references.tsv render.sh check.sh verify.sh fixture-verify.sh adversarial-verify.sh validate-sifr-record.sh validate-port-patch-record.sh discover-rules.sh README.md; do
   if [ -f "$canonical/$f" ]; then
     run cp "$canonical/$f" "$eng_dest/$f"
   fi
@@ -101,6 +102,8 @@ run cp "$canonical/install.sh" "$eng_dest/install.sh"
 run mkdir -p "$eng_dest/fixtures" "$eng_dest/adversarial/samples" "$eng_dest/schemas"
 run cp -R "$canonical/fixtures/." "$eng_dest/fixtures/" 2>/dev/null || true
 run cp -R "$canonical/adversarial/." "$eng_dest/adversarial/" 2>/dev/null || true
+run mkdir -p "$eng_dest/templates"
+run cp -R "$canonical/templates/." "$eng_dest/templates/" 2>/dev/null || true
 run cp "$canonical/schemas/"* "$eng_dest/schemas/" 2>/dev/null || true
 run chmod +x "$eng_dest"/*.sh 2>/dev/null || true
 
@@ -113,10 +116,26 @@ for repo in $repos; do
     continue
   fi
   run mkdir -p "$repo_skills"
-  run mkdir -p "$repo_skills/eng"
-  if [ ! -e "$repo_skills/eng/PROCEDURE.md" ]; then
-    run ln -sf "../../../.cursor/skills/eng/PROCEDURE.md" "$repo_skills/eng/PROCEDURE.md"
+  eng_link="$repo_skills/eng"
+  if [ -e "$eng_link" ] && [ ! -L "$eng_link" ]; then
+    run rm -rf "$eng_link"
   fi
+  run ln -sfn "../../../.cursor/skills/eng" "$eng_link"
+  repo_rules="$workspace/$repo/.cursor/rules"
+  run mkdir -p "$repo_rules"
+  for rule in $rules_to_link; do
+    src="$workspace/.cursor/rules/$rule"
+    dest="$repo_rules/$rule"
+    if [ ! -f "$src" ]; then
+      echo "SKIP missing workspace rule $rule"
+      continue
+    fi
+    if [ -e "$dest" ] && [ ! -L "$dest" ]; then
+      report_conflict "$repo/.cursor/rules/$rule is not a symlink"
+      continue
+    fi
+    run ln -sf "../../../.cursor/rules/$rule" "$dest"
+  done
   tail -n +2 "$canonical/catalog.tsv" | while IFS="$(printf '\t')" read -r name _rest; do
     target="$repo_skills/$name"
     want="../../../.cursor/skills/$name"

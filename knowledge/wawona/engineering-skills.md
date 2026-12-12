@@ -18,6 +18,11 @@ Set `WAWONA_WORKSPACE` when the multi-repo workspace root is not the parent of
 3. Load only skills whose tags match; follow each skill's Verify section.
 4. For portability patches, write a shared-infrastructure decision record and
    run `eng/validate-sifr-record.sh` on it before consumer-only changes.
+5. For **Ports** patches, also write a port-patch record per
+   `templates/port-patch-shared-egl-darwin.example.json` and run
+   `validate-port-patch-record.sh`.
+6. After clone, run `install.sh` so child repos get relative skill and
+   `shared-infrastructure-first.mdc` rule symlinks.
 
 ## AA.04b.1a
 

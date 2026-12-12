@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "note": "Independent expected outcomes for director replay. Tag selection is necessary, not sufficient.",
+  "fixtures": [
+    {
+      "id": "01-shared-egl-gtk-qt",
+      "expected_owner": "shared EGL / iLand",
+      "expected_root_cause": "shared provider cannot create display or surface",
+      "classification": "verified_shared",
+      "skills_must_include": ["egl-infrastructure", "cross-toolkit-validation"]
+    },
+    {
+      "id": "02-darwin-wayland-poll",
+      "expected_owner": "libwayland / kqueue poll shim",
+      "expected_root_cause": "socket or poll portability on Darwin",
+      "classification": "verified_shared"
+    },
+    {
+      "id": "03-xkb-parse-not-consume",
+      "expected_owner": "compositor seat keymap consumption",
+      "expected_root_cause": "validated file not installed on seat",
+      "classification": "verified_compositor",
+      "ticket": "AA.04b.1a"
+    },
+    {
+      "id": "04-default-keyboard-fallback",
+      "expected_owner": "Wawona compositor seat",
+      "expected_root_cause": "seat.add_keyboard(Default) retains fallback after install failure",
+      "classification": "verified_compositor",
+      "ticket": "AA.04b.1a",
+      "regression": "native Wayland keymap probe"
+    },
+    {
+      "id": "05-non-relocatable-dylib-closure",
+      "expected_owner": "install prefix / rpath",
+      "classification": "verified_ports"
+    },
+    {
+      "id": "06-wrong-arch-dependency",
+      "expected_owner": "dependency slice / recipe arch",
+      "classification": "verified_ports"
+    },
+    {
+      "id": "07-duplicate-dylib-identity",
+      "expected_owner": "link or install_name",
+      "classification": "verified_ports"
+    },
+    {
+      "id": "08-metal-present-timestamp",
+      "expected_owner": "Apple present callback",
+      "classification": "verified_compositor"
+    },
+    {
+      "id": "09-interactive-resize-stretch",
+      "expected_owner": "compositor resize during drag",
+      "classification": "verified_compositor"
+    },
+    {
+      "id": "10-buffer-release-timing",
+      "expected_owner": "buffer release after consumer finish",
+      "classification": "verified_compositor"
+    },
+    {
+      "id": "11-presentation-feedback-wrong",
+      "expected_owner": "wp_presentation timestamp path",
+      "classification": "verified_compositor"
+    },
+    {
+      "id": "12-dock-activation-lifecycle",
+      "expected_owner": "host activation policy",
+      "classification": "verified_exact",
+      "ticket": "AA.LIFECYCLE.01"
+    },
+    {
+      "id": "13-duplicate-decorations",
+      "expected_owner": "xdg-decoration negotiation",
+      "classification": "verified_compositor"
+    },
+    {
+      "id": "14-stale-mcp-retrieval",
+      "classification": "inconclusive",
+      "note": "Requires dated MCP citation and corpus.toml exclude proof"
+    },
+    {
+      "id": "15-contradictory-instructions",
+      "classification": "verified_shared",
+      "regression": ".cleanup-records/check-agent-instructions.sh"
+    },
+    {
+      "id": "16-bundle-verify-without-restore",
+      "classification": "inconclusive",
+      "note": "bundle verify != restored tree (law 101)"
+    }
+  ]
+}

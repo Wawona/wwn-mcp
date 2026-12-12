@@ -36,6 +36,16 @@ discovery under `Ports`, `exact`, `Wawona`, and `iLand`.
 `validate-sifr-record.sh` validates shared-infrastructure decision records
 (schema shape and minimum justification; not architectural proof).
 
+`validate-port-patch-record.sh` is required before new **Ports** portability
+patches (see `templates/port-patch-shared-egl-darwin.example.json`).
+
+`discover-rules.sh` confirms workspace rules are symlinked into child repos.
+Opening only a child git root does not inherit parent `.cursor/rules` until
+`install.sh` runs.
+
+Symlinks are **relative** (`../../../.cursor/...`), not tracked in app repos.
+Canonical content lives in `wwn-mcp/engineering-skills/`; run install after clone.
+
 ## External provenance
 
 See `PROVENANCE.md` and the `equiv` column in `catalog.tsv`.

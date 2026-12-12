@@ -6,6 +6,7 @@ root=$(CDPATH= cd -- "$here/.." && pwd)
 skills_root=${SKILLS_ROOT:-$(CDPATH= cd -- "$here/../../.cursor/skills" 2>/dev/null && pwd || echo "$root/../.cursor/skills")}
 catalog="$here/catalog.tsv"
 procedures="$here/procedures.tsv"
+references="$here/references.tsv"
 
 extra_for() {
   skill=$1
@@ -18,6 +19,24 @@ extra_for() {
       for (i = 1; i <= n; i++) print parts[i]
     }
   ' "$procedures"
+}
+
+refs_for() {
+  skill=$1
+  field=$2
+  if [ ! -f "$references" ]; then
+    return 0
+  fi
+  awk -F '\t' -v s="$skill" -v f="$field" '
+    $1 == s && f == "tools" && $2 != "" {
+      n = split($2, parts, ";")
+      for (i = 1; i <= n; i++) print parts[i]
+    }
+    $1 == s && f == "refs" && $3 != "" {
+      n = split($3, parts, ";")
+      for (i = 1; i <= n; i++) print parts[i]
+    }
+  ' "$references"
 }
 
 tail -n +2 "$catalog" | while IFS="$(printf '\t')" read -r name group tags purpose when verify fail bounds related equiv
@@ -45,6 +64,20 @@ do
     printf '\n## Fail\n\n%s\n' "$fail"
     printf '\n## Output\n\nAn evidence record with the artifact identity and the remaining gap.\n'
     printf '\n## Bounds\n\n%s\n' "$bounds"
+    if refs_for "$name" tools | grep -q .; then
+      printf '\n## Tools\n\n'
+      refs_for "$name" tools | while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        printf '%s\n' "- $line"
+      done
+    fi
+    if refs_for "$name" refs | grep -q .; then
+      printf '\n## References\n\n'
+      refs_for "$name" refs | while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        printf '%s\n' "- $line"
+      done
+    fi
     printf '\n## Related\n\n%s\n' "$related"
   } > "$dir/SKILL.md"
 done

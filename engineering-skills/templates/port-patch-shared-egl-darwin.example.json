@@ -1,0 +1,20 @@
+{
+  "defect": "shared-egl-darwin",
+  "capability": "Wayland EGL surface presentation",
+  "affected_consumers": ["GTK", "Qt", "SDL", "GLFW"],
+  "owning_layer": "shared EGL provider",
+  "alternatives": {
+    "upstream_configuration": "investigate",
+    "native_capability": "investigate",
+    "shared_dependency_patch": "investigate",
+    "toolkit_specific_patch": "deferred"
+  },
+  "verification": {
+    "independent_provider_test": "required",
+    "multiple_consumer_tests": "required",
+    "runtime_presentation": "required",
+    "regression_test": "required"
+  },
+  "status": "investigating",
+  "evidence": []
+}

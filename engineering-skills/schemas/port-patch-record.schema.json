@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PortabilityPatchDecisionRecord",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "defect",
+    "capability",
+    "affected_consumers",
+    "owning_layer",
+    "alternatives",
+    "verification",
+    "status"
+  ],
+  "properties": {
+    "defect": { "type": "string", "minLength": 1 },
+    "capability": { "type": "string", "minLength": 1 },
+    "affected_consumers": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" }
+    },
+    "owning_layer": { "type": "string", "minLength": 1 },
+    "alternatives": {
+      "type": "object",
+      "required": ["upstream_configuration", "native_capability", "shared_dependency_patch", "toolkit_specific_patch"],
+      "properties": {
+        "upstream_configuration": { "type": "string" },
+        "native_capability": { "type": "string" },
+        "shared_dependency_patch": { "type": "string" },
+        "toolkit_specific_patch": { "type": "string" }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": [
+        "independent_provider_test",
+        "multiple_consumer_tests",
+        "runtime_presentation",
+        "regression_test"
+      ],
+      "properties": {
+        "independent_provider_test": { "type": "string" },
+        "multiple_consumer_tests": { "type": "string" },
+        "runtime_presentation": { "type": "string" },
+        "regression_test": { "type": "string" }
+      }
+    },
+    "status": { "type": "string", "minLength": 1 },
+    "evidence": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}
