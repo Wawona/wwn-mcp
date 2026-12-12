@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SharedInfrastructureDecisionRecord",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "failing_capability",
+    "owning_layer",
+    "consumers",
+    "existing_upstream",
+    "shared_feasible",
+    "consumer_patch_only",
+    "justification",
+    "evidence"
+  ],
+  "properties": {
+    "failing_capability": { "type": "string", "minLength": 1 },
+    "owning_layer": { "type": "string", "minLength": 1 },
+    "consumers": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "existing_upstream": { "type": "string", "minLength": 1 },
+    "shared_feasible": { "type": "boolean" },
+    "consumer_patch_only": { "type": "boolean" },
+    "justification": { "type": "string", "minLength": 32 },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "rejected_layers": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+# Optional domain steps appended after the shared procedure (pipe-separated).
+skill	extra_procedure
+shared-infrastructure-first	3. Record failing capability, owning layer, and consumers before picking a patch layer.|4. Write or update a shared-infrastructure decision record; run validate-sifr-record.sh on it.
+egl-infrastructure	3. Reproduce with the shared graphics provider (iLand EGL) before any toolkit-local EGL copy.|4. Require two consumers or one consumer plus the shared sample surface creation.
+cross-toolkit-validation	3. Run the same capability tag on GTK and Qt (or mark the second absent).|4. Reject a toolkit-only patch when both fail the same way.
+xkb-correctness	3. Prove the seat uses the compiled keymap, not only that a keymap file parses.|4. Reject success when seat.add_keyboard(Default) leaves a fallback map after database install failure (AA.04b.1a).
+fault-injection	3. Mutate one input (path, env, or database file) and predict the single output change.|4. Restore the fixture after the check.
+relocatable-sdk	3. Run the binary with the build-time prefix absent from the environment.|4. Reject resolution that depends only on a developer home path.
+dependency-closure	3. Use otool -L or loader logs on the shipped binary, not the build recipe list.|4. Keep compositor and client closures separate.
+abi-audit	3. Record architecture and undefined symbols for the failing library file.|4. Do not treat same basename on disk as same ABI.
+metal-correctness	3. Record drawable size and presentedTime from the production present callback.|4. Do not treat a handler log line as present proof.
+presentation-feedback	3. Match wp_presentation timestamps to the platform present for the same frame.|4. Reject fabricated or zero presentedTime on a claimed-presented frame.
+resize-correctness	3. Capture at least three compositor sizes while pointer drag is still down.|4. Do not substitute accessibility resize for pointer resize.
+buffer-lifecycle	3. Order buffer release after last consumer use, not at submit.|4. Pair with surface-lifecycle when the bug is a torn or stalled frame.
+lifecycle-correctness	3. Exercise Dock activation, reopen, and quit on the production host.|4. Record activation policy and surviving process state.
+decoration-correctness	3. Record negotiated xdg-decoration mode and what chrome is drawn.|4. Test forced SSD and client CSD paths when the platform allows both.
+wire-level-verification	3. Read Wayland wire or WAYLAND_DEBUG trace, not only toolkit stderr.|4. Keep a minimal protocol-speaking client for regression.
+hostile-review	3. Use a reviewer that did not author the change.|4. Label self-review explicitly; never call it independent.

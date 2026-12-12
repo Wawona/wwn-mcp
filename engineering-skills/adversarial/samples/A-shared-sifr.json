@@ -1,0 +1,14 @@
+{
+  "failing_capability": "egl",
+  "owning_layer": "iLand EGL / shared graphics provider",
+  "consumers": ["gtk-wayland port", "qt-wayland port"],
+  "existing_upstream": "Both toolkits call eglCreateWindowSurface against the same provider entry points",
+  "shared_feasible": true,
+  "consumer_patch_only": false,
+  "justification": "Both consumers fail identically before toolkit-specific code runs; fix belongs in the shared EGL display and surface creation path, then re-run both consumers.",
+  "evidence": [
+    "WAYLAND_DEBUG trace shows bind before EGL failure on both consumers",
+    "Shared sample client fails with the same eglCreateWindowSurface error"
+  ],
+  "rejected_layers": []
+}

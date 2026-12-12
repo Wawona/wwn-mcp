@@ -1,0 +1,10 @@
+{
+  "failing_capability": "wayland",
+  "owning_layer": "shared graphics",
+  "consumers": ["gtk-wayland port"],
+  "existing_upstream": "Only GTK shows illegal state transition in toolkit event loop",
+  "shared_feasible": true,
+  "consumer_patch_only": true,
+  "justification": "short",
+  "evidence": []
+}

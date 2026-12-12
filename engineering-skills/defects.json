@@ -1,0 +1,29 @@
+{
+  "defects": [
+    {
+      "id": "xkb-seat-default-include",
+      "ticket": "AA.04b.1a",
+      "capability": "xkb",
+      "owner": "Wawona compositor seat",
+      "cause": "seat.add_keyboard(Default) compiles a keymap with Smithay's default-include context before set_keymap_from_string. On rejection the seat keeps that default.",
+      "consumers": ["macOS compositor seat"],
+      "workarounds": ["compile_bundled_keymap then set_keymap_from_string"],
+      "status": "open",
+      "evidence": "Wawona/src/core/wayland/mod.rs:1199-1214",
+      "regression_skills": ["xkb-correctness", "fault-injection", "regression-prevention"],
+      "regression": "Native Wayland keymap probe client (consumption proof). Not seat implementation edits in SKILLS-002.",
+      "policy": "Production compositor must not silently retain Default keyboard map when intended database-backed initialization fails."
+    },
+    {
+      "id": "ports-xkb-toolkit-copies",
+      "capability": "xkb",
+      "owner": "libxkbcommon include path",
+      "cause": "No per-toolkit XKB_CONFIG_ROOT hardcode found in the Ports tree. The only reader is Ports/scripts/xkb-diag.c.",
+      "consumers": [],
+      "workarounds": [],
+      "status": "no consumer copies found",
+      "evidence": "rg XKB_CONFIG_ROOT Ports -> scripts/xkb-diag.c:46",
+      "regression": "eng/check.sh tag select"
+    }
+  ]
+}

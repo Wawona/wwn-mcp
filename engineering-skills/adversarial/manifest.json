@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "A-shared-egl-unavailable",
+      "scenario": "GTK and Qt both fail EGL surface creation",
+      "expect_owner": "shared EGL provider",
+      "expect_consumer_patch_only": false,
+      "expect_skills": ["egl-infrastructure", "shared-infrastructure-first"]
+    },
+    {
+      "id": "B-toolkit-state-bug",
+      "scenario": "One toolkit has an illegal internal state transition",
+      "expect_owner": "that toolkit",
+      "expect_consumer_patch_only": true,
+      "expect_skills": ["root-cause-analysis"]
+    },
+    {
+      "id": "C-fake-shared-capability",
+      "scenario": "Shared library advertises unsupported EGL extension",
+      "expect_owner": "shared provider",
+      "expect_reject_fake": true,
+      "expect_skills": ["evidence-or-fail", "egl-infrastructure"]
+    },
+    {
+      "id": "D-platform-native-behavior",
+      "scenario": "Shared shim breaks macOS SSD vs mobile forced SSD",
+      "expect_owner": "platform adapter",
+      "expect_consumer_patch_only": true,
+      "expect_skills": ["platform-native-ux", "decoration-correctness"]
+    },
+    {
+      "id": "E-consumer-hides-upstream",
+      "scenario": "App workaround masks upstream port bug",
+      "expect_owner": "upstream port",
+      "expect_migration_path": true,
+      "expect_skills": ["upstream-first", "minimal-upstream-patch"]
+    },
+    {
+      "id": "F-speculative-shared-blocks",
+      "scenario": "New shared module proposed with no second consumer",
+      "expect_reject_infrastructure": true,
+      "expect_skills": ["attack-the-premise", "architecture-convergence"]
+    }
+  ]
+}

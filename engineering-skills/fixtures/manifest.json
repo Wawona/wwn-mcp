@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "note": "SKILLS-001 historical defects. Automated pass selects skills by capability tag; semantic root cause still requires artifact review.",
+  "fixtures": [
+    {
+      "id": "01-shared-egl-gtk-qt",
+      "capability": "egl",
+      "required_skills": ["egl-infrastructure", "cross-toolkit-validation", "shared-infrastructure-first"],
+      "expected_owner": "shared graphics / iLand EGL",
+      "classification": "shared"
+    },
+    {
+      "id": "02-darwin-wayland-poll",
+      "capability": "darwin",
+      "required_skills": ["native-darwin-port", "platform-assumption-audit"],
+      "expected_owner": "libwayland / host polling shim",
+      "classification": "shared",
+      "also_consider_skills": ["wire-level-verification", "wayland-conformance"]
+    },
+    {
+      "id": "03-xkb-parse-not-consume",
+      "capability": "xkb",
+      "secondary_capabilities": ["cause"],
+      "required_skills": ["xkb-correctness", "input-correctness", "fault-injection"],
+      "expected_owner": "compositor seat keymap consumption",
+      "classification": "compositor",
+      "ticket": "AA.04b.1a"
+    },
+    {
+      "id": "04-default-keyboard-fallback",
+      "capability": "xkb",
+      "secondary_capabilities": ["cause", "regression"],
+      "required_skills": ["xkb-correctness", "fault-injection", "regression-prevention"],
+      "expected_owner": "Wawona compositor seat",
+      "classification": "compositor",
+      "ticket": "AA.04b.1a"
+    },
+    {
+      "id": "05-non-relocatable-dylib-closure",
+      "capability": "deps",
+      "secondary_capabilities": ["darwin", "build"],
+      "required_skills": ["dependency-closure", "relocatable-sdk", "abi-audit"],
+      "expected_owner": "runtime loader / prefix layout",
+      "classification": "ports"
+    },
+    {
+      "id": "06-wrong-arch-dependency",
+      "capability": "deps",
+      "required_skills": ["abi-audit", "dependency-closure"],
+      "expected_owner": "dependency recipe / arch slice",
+      "classification": "ports"
+    },
+    {
+      "id": "07-duplicate-dylib-identity",
+      "capability": "deps",
+      "required_skills": ["abi-audit", "dependency-closure"],
+      "expected_owner": "link step / install_name",
+      "classification": "ports"
+    },
+    {
+      "id": "08-metal-present-timestamp",
+      "capability": "present",
+      "required_skills": ["metal-correctness", "presentation-feedback", "graphics-pipeline-audit"],
+      "expected_owner": "Apple present callback",
+      "classification": "compositor"
+    },
+    {
+      "id": "09-interactive-resize-stretch",
+      "capability": "present",
+      "secondary_capabilities": ["wayland", "buffer"],
+      "required_skills": ["resize-correctness", "surface-lifecycle"],
+      "expected_owner": "compositor resize / window geometry",
+      "classification": "compositor"
+    },
+    {
+      "id": "10-buffer-release-timing",
+      "capability": "buffer",
+      "required_skills": ["buffer-lifecycle", "zero-copy-audit"],
+      "expected_owner": "compositor buffer release",
+      "classification": "compositor"
+    },
+    {
+      "id": "11-presentation-feedback-wrong",
+      "capability": "present",
+      "required_skills": ["presentation-feedback", "frame-pacing"],
+      "expected_owner": "wp_presentation / present path",
+      "classification": "compositor"
+    },
+    {
+      "id": "12-dock-activation-lifecycle",
+      "capability": "lifecycle",
+      "required_skills": ["lifecycle-correctness", "native-lifecycle-audit"],
+      "expected_owner": "host activation policy",
+      "classification": "exact"
+    },
+    {
+      "id": "13-duplicate-decorations",
+      "capability": "wayland",
+      "required_skills": ["decoration-correctness", "xdg-shell-correctness"],
+      "expected_owner": "xdg-decoration negotiation",
+      "classification": "compositor"
+    },
+    {
+      "id": "14-stale-mcp-retrieval",
+      "capability": "evidence",
+      "secondary_capabilities": ["quality"],
+      "required_skills": ["hostile-review", "evidence-or-fail"],
+      "expected_owner": "wwn-mcp corpus / agent instructions",
+      "classification": "inconclusive",
+      "note": "Root cause depends on indexer state; verify with mcp-retrieval-regression.sh and dated citations."
+    },
+    {
+      "id": "15-contradictory-instructions",
+      "capability": "evidence",
+      "secondary_capabilities": ["premise"],
+      "required_skills": ["attack-the-premise", "assumption-audit"],
+      "expected_owner": "instruction precedence / dispositions registry",
+      "classification": "shared"
+    },
+    {
+      "id": "16-bundle-verify-without-restore",
+      "capability": "evidence",
+      "secondary_capabilities": ["cause"],
+      "required_skills": ["evidence-or-fail", "reproduce-defect"],
+      "expected_owner": "preservation workflow",
+      "classification": "inconclusive",
+      "note": "git bundle verify does not prove tree restoration (engineering-verification law 101)."
+    }
+  ]
+}
