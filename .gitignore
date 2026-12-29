@@ -28,3 +28,6 @@ models/
 
 # OS
 .DS_Store
+
+# Standalone Rust migration candidate; never commit local build artifacts.
+/rust/target/

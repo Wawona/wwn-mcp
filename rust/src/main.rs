@@ -1,0 +1,344 @@
+mod config;
+mod store;
+
+use config::{Command, Corpus, Fallible, Settings};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Read, Write};
+use store::Store;
+
+const MAX_INPUT: u64 = 65_536;
+const MAX_OUTPUT: usize = 262_144;
+const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const LATEST: &str = "2025-11-25";
+
+#[derive(PartialEq)]
+enum Lifecycle {
+    New,
+    AwaitInitialized,
+    Ready,
+}
+
+struct Server {
+    state: Lifecycle,
+    settings: Settings,
+    corpus: Corpus,
+    store: Store,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentArgs {
+    #[serde(rename = "ref")]
+    reference: String,
+    start: Option<u32>,
+    end: Option<u32>,
+}
+
+fn result(id: Value, body: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":body})
+}
+fn error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+fn tool_result(id: Value, body: Fallible<Value>) -> Value {
+    match body {
+        Ok(body) => result(
+            id,
+            json!({"content":[{"type":"text","text":body.to_string()}],"isError":false}),
+        ),
+        Err(message) => result(
+            id,
+            json!({"content":[{"type":"text","text":message}],"isError":true}),
+        ),
+    }
+}
+
+fn request_id(id: &Value) -> bool {
+    matches!(id, Value::String(s) if !s.is_empty() && s.len() <= 128)
+        || matches!(id, Value::Number(n) if n.is_i64() || n.is_u64())
+}
+
+fn list_params(params: &Value) -> bool {
+    // This tiny fixed list needs no pagination. Any cursor is invalid.
+    params.is_object() && params.as_object().is_some_and(|o| o.is_empty())
+}
+fn plain_params(params: &Value) -> bool {
+    params.is_object() && params.as_object().is_some_and(|o| o.is_empty())
+}
+
+fn tools() -> Value {
+    json!({"tools":[
+        {"name":"list_projects","description":"List indexed projects and their chunk counts in the selected sealed snapshot.",
+         "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+         "annotations":{"readOnlyHint":true}},
+        {"name":"read_document","description":"Read an indexed chunk by id or an indexed source/relative/path by optional one-based inclusive lines.",
+         "inputSchema":{"type":"object","properties":{
+           "ref":{"type":"string","description":"Indexed chunk identifier or source/relative/path"},
+           "start":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}],"default":null},
+           "end":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}],"default":null}},
+           "required":["ref"],"additionalProperties":false},
+         "annotations":{"readOnlyHint":true}}
+    ]})
+}
+
+fn resource_list() -> Value {
+    json!({"resources":[{"uri":"wwn://status","name":"status","description":"Read-only snapshot availability, counts and backend status.","mimeType":"application/json"}]})
+}
+
+impl Server {
+    fn handle(&mut self, request: Value) -> Option<Value> {
+        let Some(obj) = request.as_object() else {
+            return Some(error(Value::Null, -32600, "Invalid Request"));
+        };
+        let id = obj.get("id");
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || obj.get("method").and_then(Value::as_str).is_none()
+            || id.is_some_and(|v| !request_id(v))
+        {
+            return Some(error(Value::Null, -32600, "Invalid Request"));
+        }
+        let method = obj["method"].as_str().unwrap();
+        let mut params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+        // MCP request metadata is protocol-level (progress token, etc.), not
+        // a tool argument. No progress notifications are advertised yet.
+        let bad_meta = params
+            .as_object_mut()
+            .and_then(|p| p.remove("_meta"))
+            .is_some_and(|meta| !meta.is_object());
+
+        // Notifications never receive a JSON-RPC reply. Unknown notifications
+        // are ignored; only a correctly sequenced initialized changes state.
+        let Some(id) = id.cloned() else {
+            if !bad_meta
+                && method == "notifications/initialized"
+                && self.state == Lifecycle::AwaitInitialized
+                && plain_params(&params)
+            {
+                self.state = Lifecycle::Ready;
+            }
+            return None;
+        };
+        if bad_meta {
+            return Some(error(id, -32602, "Invalid request metadata"));
+        }
+        if method == "ping" {
+            return Some(if plain_params(&params) {
+                result(id, json!({}))
+            } else {
+                error(id, -32602, "Invalid params")
+            });
+        }
+        if method == "initialize" {
+            if self.state != Lifecycle::New {
+                return Some(error(id, -32600, "Already initialized"));
+            }
+            let version = params.get("protocolVersion").and_then(Value::as_str);
+            let client = params.get("clientInfo");
+            if !params.is_object()
+                || version.is_none_or(|v| v.is_empty() || v.len() > 32)
+                || !params.get("capabilities").is_some_and(Value::is_object)
+                || !client.is_some_and(|c| {
+                    c.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                        && c.get("version")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                })
+            {
+                return Some(error(id, -32602, "Invalid initialize params"));
+            }
+            let version = match version.unwrap() {
+                "2024-11-05" => "2024-11-05", // public Python host smoke
+                "2025-03-26" => "2025-03-26",
+                "2025-06-18" => "2025-06-18",
+                "2025-11-25" => "2025-11-25",
+                _ => LATEST,
+            };
+            self.state = Lifecycle::AwaitInitialized;
+            return Some(result(
+                id,
+                json!({
+                    "protocolVersion":version,
+                    "capabilities":{"tools":{"listChanged":false},"resources":{"listChanged":false,"subscribe":false}},
+                    "serverInfo":{"name":"wwn-mcp","version":SERVER_VERSION}
+                }),
+            ));
+        }
+        if self.state != Lifecycle::Ready {
+            return Some(error(
+                id,
+                -32000,
+                "Initialize and send notifications/initialized first",
+            ));
+        }
+
+        let response = match method {
+            "tools/list" => {
+                if list_params(&params) {
+                    result(id, tools())
+                } else {
+                    error(id, -32602, "Invalid cursor or params")
+                }
+            }
+            "resources/list" => {
+                if list_params(&params) {
+                    result(id, resource_list())
+                } else {
+                    error(id, -32602, "Invalid cursor or params")
+                }
+            }
+            "resources/templates/list" => {
+                if list_params(&params) {
+                    result(id, json!({"resourceTemplates":[]}))
+                } else {
+                    error(id, -32602, "Invalid cursor or params")
+                }
+            }
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str);
+                match uri {
+                    Some("wwn://status") => {
+                        let status = self.store.status(&self.settings);
+                        result(
+                            id,
+                            json!({"contents":[{"uri":"wwn://status","mimeType":"application/json","text":status.to_string()}]}),
+                        )
+                    }
+                    Some(_) => error(
+                        id,
+                        -32002,
+                        "Resource unavailable in read-only migration candidate",
+                    ),
+                    None => error(id, -32602, "Invalid resource params"),
+                }
+            }
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str);
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                match name {
+                    Some("list_projects") => {
+                        if plain_params(&args) {
+                            tool_result(id, self.store.list_projects())
+                        } else {
+                            error(id, -32602, "Invalid list_projects arguments")
+                        }
+                    }
+                    Some("read_document") => match serde_json::from_value::<DocumentArgs>(args) {
+                        Ok(args) => tool_result(
+                            id,
+                            self.store.read_document(
+                                &self.corpus,
+                                &args.reference,
+                                args.start,
+                                args.end,
+                            ),
+                        ),
+                        Err(_) => error(id, -32602, "Invalid read_document arguments"),
+                    },
+                    Some(_) => error(
+                        id,
+                        -32602,
+                        "Tool unavailable in read-only migration candidate",
+                    ),
+                    None => error(id, -32602, "Invalid tool params"),
+                }
+            }
+            _ => error(id, -32601, "Method not found"),
+        };
+        Some(response)
+    }
+}
+
+fn write_frame(out: &mut impl Write, response: Value) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(&response)?;
+    if bytes.len() as u64 >= MAX_OUTPUT as u64 {
+        let id = response.get("id").cloned().unwrap_or(Value::Null);
+        bytes = serde_json::to_vec(&error(id, -32000, "Response exceeds configured limit"))?;
+    }
+    out.write_all(&bytes)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+fn serve(mut server: Server, mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
+    loop {
+        let mut frame = Vec::new();
+        // take() caps actual allocation even for an unterminated oversized
+        // stream. Close on framing overflow, rather than drain unbounded bytes.
+        let n = (&mut input)
+            .take(MAX_INPUT + 1)
+            .read_until(b'\n', &mut frame)?;
+        if n == 0 {
+            return Ok(());
+        }
+        if n as u64 > MAX_INPUT {
+            write_frame(
+                &mut out,
+                error(Value::Null, -32700, "Input frame exceeds configured limit"),
+            )?;
+            return Ok(());
+        }
+        if frame.last() != Some(&b'\n') {
+            write_frame(
+                &mut out,
+                error(Value::Null, -32700, "Unterminated input frame"),
+            )?;
+            return Ok(());
+        }
+        if frame.iter().all(|c| c.is_ascii_whitespace()) {
+            continue;
+        }
+        match serde_json::from_slice::<Value>(&frame) {
+            Ok(request) => {
+                if let Some(response) = server.handle(request) {
+                    write_frame(&mut out, response)?;
+                }
+            }
+            Err(_) => write_frame(&mut out, error(Value::Null, -32700, "Parse error"))?,
+        }
+    }
+}
+
+fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["--help"] || args == ["-h"] {
+        println!("wwn-mcp-rust --data-dir DIR --manifest FILE [serve|info]\nRead-only migration candidate. Requires an explicit sealed dataset snapshot; not a production replacement.");
+        return;
+    }
+    let (command, settings) = Settings::load(args).unwrap_or_else(|e| {
+        eprintln!("wwn-mcp-rust: {e}");
+        std::process::exit(2)
+    });
+    let corpus = Corpus::load(&settings).unwrap_or_else(|e| {
+        eprintln!("wwn-mcp-rust: {e}");
+        std::process::exit(2)
+    });
+    let mut store = Store::open(&settings);
+    match command {
+        Command::Info => {
+            let text = store.status(&settings).to_string();
+            if text.len() >= MAX_OUTPUT {
+                eprintln!("wwn-mcp-rust: status exceeds configured limit");
+                std::process::exit(1);
+            }
+            println!("{text}");
+        }
+        Command::Serve => {
+            let server = Server {
+                state: Lifecycle::New,
+                settings,
+                corpus,
+                store,
+            };
+            if serve(server, io::stdin().lock(), io::stdout().lock()).is_err() {
+                eprintln!("wwn-mcp-rust: stdio transport failed");
+                std::process::exit(1);
+            }
+        }
+    }
+}
