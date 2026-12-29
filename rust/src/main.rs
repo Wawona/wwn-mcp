@@ -2,6 +2,8 @@ mod catalog;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod chunk;
 mod config;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod git_source;
 mod hybrid;
 mod index;
 mod patches;

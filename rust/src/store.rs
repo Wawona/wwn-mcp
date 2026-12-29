@@ -476,6 +476,9 @@ impl Store {
         let db = self.connection()?;
         if let Some((name, rel)) = reference.split_once('/') {
             let source = corpus.enabled_source(name)?;
+            if matches!(source.kind, config::SourceKind::Git) && source.public {
+                return Err("pinned bare Git source: read indexed chunk ID, not mirror files");
+            }
             if !config::safe_relative(rel) {
                 return Err("invalid document reference");
             }

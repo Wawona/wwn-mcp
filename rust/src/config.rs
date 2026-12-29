@@ -168,6 +168,11 @@ struct RawSource {
     #[serde(default = "default_kind")]
     kind: SourceKind,
     path: Option<PathBuf>,
+    url: Option<String>,
+    #[serde(rename = "ref")]
+    revision: Option<String>,
+    #[serde(default)]
+    public: bool,
     #[serde(default)]
     include: Vec<String>,
     #[serde(default)]
@@ -199,6 +204,9 @@ pub struct Source {
     pub root: PathBuf,
     pub enabled: bool,
     pub kind: SourceKind,
+    pub url: Option<String>,
+    pub revision: Option<String>,
+    pub public: bool,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     pub platform: Vec<String>,
@@ -313,6 +321,9 @@ impl Corpus {
                     root,
                     enabled: entry.enabled,
                     kind: entry.kind,
+                    url: entry.url,
+                    revision: entry.revision,
+                    public: entry.public,
                     include: entry.include,
                     exclude: entry.exclude,
                     platform: entry.platform,

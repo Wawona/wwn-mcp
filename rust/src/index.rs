@@ -18,7 +18,7 @@ mod owned {
     };
     use serde_json::json;
     use std::{
-        collections::BTreeSet,
+        collections::{BTreeMap, BTreeSet},
         fs,
         os::unix::fs::MetadataExt,
         path::Path,
@@ -125,19 +125,24 @@ mod owned {
         }
     }
     fn validate_source(source: &Source) -> Fallible<()> {
-        if !matches!(source.kind, SourceKind::Local) {
-            return Err("index candidate supports explicitly listed local snapshot sources only");
+        match source.kind {
+            SourceKind::Local => {}
+            SourceKind::Git => crate::git_source::validate_pin(source)?,
+            _ => return Err(
+                "index candidate supports explicit local/offline pinned Git snapshot sources only",
+            ),
         }
         if source.include.is_empty()
             || source.include.len() > MAX_FILES
             || !source.exclude.is_empty()
         {
-            return Err("index requires explicit literal include paths; glob discovery and exclude patterns not implemented");
+            return Err("index requires explicit include paths; local/exclude glob discovery not implemented");
         }
         let mut seen = BTreeSet::new();
         for path in &source.include {
             if !config::safe_relative(path)
-                || path.contains(['*', '?', '[', ']', '{', '}'])
+                || (matches!(source.kind, SourceKind::Local)
+                    && path.contains(['*', '?', '[', ']', '{', '}']))
                 || !seen.insert(path)
             {
                 return Err("invalid, repeated or nonliteral source include");
@@ -220,6 +225,7 @@ mod owned {
         let mut source_bytes = 0usize;
         let mut chunk_count = 0usize;
         let mut indexed_text = 0usize;
+        let mut source_shas = BTreeMap::new();
         let transaction = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "could not begin index transaction")?;
@@ -235,21 +241,57 @@ mod owned {
         ").map_err(|_|"could not create public index schema")?;
 
         {
-            let mut chunk_insert=transaction.prepare("INSERT INTO chunks(chunk_id,project,source,path,kind,lang,title,text,start_line,end_line,url,license,tags,content_hash,embedding) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,?11,?12,?13,?14)")
+            let mut chunk_insert=transaction.prepare("INSERT INTO chunks(chunk_id,project,source,path,kind,lang,title,text,start_line,end_line,url,license,tags,content_hash,embedding) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)")
                 .map_err(|_|"could not prepare chunk write")?;
             let mut fts_insert = transaction
                 .prepare("INSERT INTO chunks_fts(chunk_id,title,text) VALUES(?1,?2,?3)")
                 .map_err(|_| "could not prepare FTS write")?;
             for source in sources {
-                for rel in &source.include {
+                let mut git = if matches!(source.kind, SourceKind::Git) {
+                    Some(crate::git_source::GitSource::admit(
+                        source,
+                        stage.path(),
+                        &cancel,
+                    )?)
+                } else {
+                    None
+                };
+                let files: Vec<(String, Option<String>)> = if let Some(g) = git.as_mut() {
+                    source_shas.insert(
+                        source.name.clone(),
+                        source.revision.clone().expect("admitted full pin"),
+                    );
+                    g.files()?
+                        .into_iter()
+                        .map(|(rel, id)| (rel, Some(id)))
+                        .collect()
+                } else {
+                    source
+                        .include
+                        .iter()
+                        .cloned()
+                        .map(|rel| (rel, None))
+                        .collect()
+                };
+                for (rel, id) in files {
                     check_interrupt(&cancel)?;
-                    let text = config::read_rooted(source, rel)?;
+                    if file_count >= MAX_FILES {
+                        return Err("expanded source file count exceeds writer budget");
+                    }
+                    let (text, url) = if let Some(g) = git.as_ref() {
+                        (
+                            g.read(id.as_deref().ok_or("missing pinned Git blob ID")?)?,
+                            Some(g.citation(&rel)?),
+                        )
+                    } else {
+                        (config::read_rooted(source, &rel)?, None)
+                    };
                     source_bytes = source_bytes.saturating_add(text.len());
                     if source_bytes > MAX_SOURCE_BYTES {
                         return Err("source bytes exceed writer budget");
                     }
                     file_count += 1;
-                    for chunk in chunk::chunk_file(source, rel, &text)? {
+                    for chunk in chunk::chunk_file(source, &rel, &text)? {
                         check_interrupt(&cancel)?;
                         chunk_count += 1;
                         indexed_text = indexed_text.saturating_add(chunk.text.len());
@@ -276,6 +318,7 @@ mod owned {
                                 chunk.text,
                                 chunk.start,
                                 chunk.end,
+                                url,
                                 source.license,
                                 tags,
                                 chunk.content_hash,
@@ -292,14 +335,19 @@ mod owned {
             }
         }
         let dim = settings.dim.to_string();
+        let source_shas = serde_json::to_string(&source_shas)
+            .map_err(|_| "could not encode verified revision metadata")?;
         for (k, v) in [
             ("embed_backend", "hashing"),
             ("embed_model", &settings.model),
             ("embed_dim", &dim),
             ("embed_version", hybrid::VERSION),
             ("embed_format", hybrid::FORMAT),
-            ("source_shas", "{}"),
-            ("index_mode", "explicit-local-full-rebuild-new-snapshot"),
+            ("source_shas", &source_shas),
+            (
+                "index_mode",
+                "explicit-local-or-offline-git-full-rebuild-new-snapshot",
+            ),
         ] {
             transaction
                 .execute("INSERT INTO meta VALUES(?1,?2)", params![k, v])

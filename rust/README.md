@@ -71,7 +71,7 @@ successful corpus.
 | `list_protocols`, `get_protocol` | Actual manifest-authorized typed protocol rows, exact name/interface, family/stability and distinct/format semantics; corpus-only, not runtime conformance |
 | `list_patches`, `get_patch`, `wwn://patches` | Typed ingestion of real operator-selected sealed patch inventory, authorized repo scope and lookup; no live discovery yet |
 | `list_repos`, `where_to_edit`, `get_capability` | **Missing:** contribution routing/capability contracts |
-| `index` | Explicit literal local files, transactional new sealed hashing snapshot; full rebuild, no overwrite or live source discovery |
+| `index` | Explicit literal local files or offline pinned public-attested Git objects with bounded tree discovery; transactional new sealed hashing snapshot, no overwrite or network fetch |
 | `fetch`, incremental index, backup/reset/replacement | **Missing:** network fetch, broad discovery, incremental updates and replacing an existing destination |
 | Production installer, docs/data migration, host-specific UX | **Missing:** do not replace production launcher |
 
@@ -232,11 +232,12 @@ wwn-ssh and platform assertions; do not present it as live North Star
 authority. Preserve it as a separately versioned historical source when
 porting and distinguish it from current executable capability admission.
 
-### Explicit new local snapshot writer (macOS/Linux implementation)
+### Explicit new sealed snapshot writer (macOS/Linux implementation)
 
 The separately invoked `index` CLI writes only a new snapshot into an existing
 owner-controlled output directory. The manifest must explicitly list literal
-relative file names for enabled **local** sources. Example manifest for an
+relative file names for enabled **local** sources, or use the pinned offline Git
+admission described below. Example manifest for an
 operator-owned offline directory of fixture files:
 
 ```toml
@@ -265,8 +266,9 @@ database path. It never deletes or overwrites those artifacts. Use a new
 directory for each rebuild, including when sources are unchanged, changed or
 deleted; remove deleted files from the explicit manifest for the next rebuild.
 This is **not incremental indexing**. No automatic glob discovery, exclude
-patterns, source downloads, Git/web-mirror crawling, or implicit sibling
-checkouts are performed. The 1,024-file, 64 KiB/file, 16 MiB source text and
+patterns for local files, source downloads, web-mirror crawling, or implicit
+sibling checkouts are performed. The only discovery exception is bounded pinned
+Git tree expansion below. The 1,024-file, 64 KiB/file, 16 MiB source text and
 hashing admission budgets fail closed. Roots and files must be sealed offline;
 directory-descriptor walks reject traversal, symlinks, hardlinks, FIFOs and
 changed-during-read identities. Disabled sources and unlisted files are not read.
@@ -311,7 +313,77 @@ tests exercise new→serve, unchanged/mutated/deleted rebuild, previous snapshot
 byte preservation, invalid-path/duplicate-ID failures after staging, locked
 destination rejection, and actual SIGTERM before publication.
 
-Next: actual BGE-compatible retrieval, fetch, incremental updates, transactional
-patch generation and data migration/verified replacement are still missing.
+### Offline pinned public Git objects (no fetch)
+
+The writer also accepts an explicitly attested public Git source, **only** from
+an already available owner-controlled bare SHA-1 mirror under the selected
+`<data-dir>/corpus/<source-name>` (or the contained corpus override).
+Example manifest (replace the example URL and full commit ID with an operator
+verified public source; the candidate does not discover/verify remote visibility):
+
+```toml
+[[source]]
+name = "public-source"
+project = "wawona"
+kind = "git"
+public = true
+url = "https://github.com/owner/repository.git"
+ref = "0123456789abcdef0123456789abcdef01234567"
+include = ["README.md", "docs/**/*.md", "src/**/*.rs"]
+```
+
+The public attestation and exact canonical HTTPS GitHub owner/repository URL
+must match the offline mirror's declared origin; credential userinfo, query,
+fragment, private/local paths, branch names, abbreviations, missing/noncommit
+objects and unsupported formats fail closed. This is local proof of the
+selected object and origin declaration, **not** proof that a remote is public,
+that the object exists upstream, that it is signed, or that network fetching
+has been performed. No other hosts, SHA-256 format, alternates, shallow/promisor
+extensions, Git worktrees or arbitrary repository config are admitted.
+
+No checkout, external command from the source, hooks, Git config includes,
+credential helper, replacement refs, lazy fetch or network protocol is used.
+The only reader executable is fixed `/usr/bin/git cat-file`, launched with
+a clean constrained environment, stderr suppressed, a private disposable bare
+Git context, and the separately checked local object directory. Admission
+rejects links, inappropriate ownership/writability, unsupported object layouts
+and nonempty objects/info extensions (including alternates); loose and
+pack/idx mirrors are tested. The CLI reads each object type and size and
+independently recomputes its actual Git SHA-1 ID from the object bytes.
+Raw tree modes/names/IDs are parsed, duplicate entries rejected, and traversal
+resolves only the pinned commit tree, never mutable HEAD/ref names or a
+worktree. Symlinks/gitlinks/submodules and unsafe path components in selected
+scope are rejected before reading blobs.
+
+Git accepts literal paths and only the narrow `literal-dir/**/*.extension`
+pattern. Directory trees are bounded, selected paths sorted in each glob,
+empty expansions or duplicates fail rather than silently guessing, and
+no other wildcard or exclude syntax is supported. Graph caps include 8,192
+object files/256 MiB object storage, 1 MiB each commit/tree, 8 MiB tree bytes,
+8,192 unique tree rows, 32,768 traversal steps, depth 16, 1,024 selected files
+and 64 KiB/blob. Commands and source admission have bounded output/time
+(3 seconds per command, 30 seconds and 4,096 commands per source). These are
+conservative candidate limits, not full real-world repository coverage.
+The operator must provide a sealed owner-controlled mirror; object ID
+verification avoids trusting mutable path names but is not cryptographic proof
+of author identity or protection against a hostile concurrent same-user process.
+
+Indexed result URLs cite the exact verified commit and encoded relative path;
+source SHA metadata comes from the admitted local commit object, not a mutable
+branch. The bare mirror's filesystem files are never read through
+`read_document`; use indexed chunk IDs. Git public metadata is not a capability
+or runtime support claim.
+
+Actual offline tests construct synthetic loose and packed mirrors, mutate HEAD
+and original replacement refs, pin an earlier commit, verify selected blobs,
+citations and source SHAs, and reject noncommit/wrong pins, credential URLs,
+unsafe config, alternates, link/submodule paths, malformed duplicate trees,
+empty/oversized glob expansion and forged object content. No real remote was
+contacted. Network fetch, actual upstream visibility/authenticity verification
+and secure Git transport remain separate gates.
+
+Next: actual BGE-compatible retrieval, authorized network fetch, incremental
+updates, transactional patch generation and data migration/verified replacement
+are still missing.
 Port the remaining catalog/routing/protocol/patch APIs and verify host
 handshakes and platform parity before changing any launcher.
