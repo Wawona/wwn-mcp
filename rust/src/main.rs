@@ -1,6 +1,7 @@
 mod catalog;
 mod config;
 mod hybrid;
+mod patches;
 mod store;
 
 use config::{Command, Corpus, Fallible, Settings};
@@ -26,6 +27,7 @@ struct Server {
     settings: Settings,
     corpus: Corpus,
     store: Store,
+    patches: patches::Inventory,
 }
 
 #[derive(Deserialize)]
@@ -176,12 +178,17 @@ fn tools() -> Value {
         {"name":"list_protocols","description":"List indexed protocols from manifest-authorized sources, optionally filtered by family or stability. Corpus inventory, not runtime conformance.",
          "inputSchema":{"type":"object","properties":{"family":{"anyOf":[{"type":"string"},{"type":"null"}]},"stability":{"anyOf":[{"type":"string"},{"type":"null"}]}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
         {"name":"get_protocol","description":"Retrieve indexed protocol or interface descriptions by exact name. Corpus inventory, not runtime support.",
-         "inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":128}},"required":["name"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}
+         "inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":128}},"required":["name"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"list_patches","description":"List authorized artifacts in the explicitly selected sealed patch inventory; no runtime support claim.",
+         "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"get_patch","description":"Resolve an authorized patch entry by exact key or qualified/short name. Ambiguous matches are explicit.",
+         "inputSchema":{"type":"object","properties":{"software":{"type":"string","maxLength":384}},"required":["software"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}
     ]})
 }
 
 fn resource_list() -> Value {
-    json!({"resources":[{"uri":"wwn://status","name":"status","description":"Read-only snapshot availability, counts and backend status.","mimeType":"application/json"}]})
+    json!({"resources":[{"uri":"wwn://status","name":"status","description":"Read-only snapshot availability, counts and backend status.","mimeType":"application/json"},
+        {"uri":"wwn://patches","name":"patches","description":"Manifest-authorized sealed patch inventory; no runtime support claim.","mimeType":"application/json"}]})
 }
 
 impl Server {
@@ -298,12 +305,20 @@ impl Server {
                 let uri = params.get("uri").and_then(Value::as_str);
                 match uri {
                     Some("wwn://status") => {
-                        let status = self.store.status(&self.settings, &self.corpus);
+                        let mut status = self.store.status(&self.settings, &self.corpus);
+                        status["patch_inventory"] = self.patches.status();
                         result(
                             id,
                             json!({"contents":[{"uri":"wwn://status","mimeType":"application/json","text":status.to_string()}]}),
                         )
                     }
+                    Some("wwn://patches") => match self.patches.resource() {
+                        Ok(inventory) => result(
+                            id,
+                            json!({"contents":[{"uri":"wwn://patches","mimeType":"application/json","text":inventory.to_string()}]}),
+                        ),
+                        Err(reason) => error(id, -32002, reason),
+                    },
                     Some(_) => error(
                         id,
                         -32002,
@@ -319,6 +334,17 @@ impl Server {
                     .cloned()
                     .unwrap_or_else(|| json!({}));
                 match name {
+                    Some("list_patches") => {
+                        if plain_params(&args) {
+                            tool_result(id, self.patches.list())
+                        } else {
+                            error(id, -32602, "Invalid list_patches arguments")
+                        }
+                    }
+                    Some("get_patch") => match serde_json::from_value::<patches::PatchArgs>(args) {
+                        Ok(a) => tool_result(id, self.patches.get(&a.software)),
+                        Err(_) => error(id, -32602, "Invalid get_patch arguments"),
+                    },
                     Some("list_projects") => {
                         if plain_params(&args) {
                             tool_result(id, self.store.list_projects())
@@ -476,9 +502,12 @@ fn main() {
         std::process::exit(2)
     });
     let mut store = Store::open(&settings, &corpus);
+    let patches = patches::Inventory::load(&settings, &corpus);
     match command {
         Command::Info => {
-            let text = store.status(&settings, &corpus).to_string();
+            let mut status = store.status(&settings, &corpus);
+            status["patch_inventory"] = patches.status();
+            let text = status.to_string();
             if text.len() >= MAX_OUTPUT {
                 eprintln!("wwn-mcp-rust: status exceeds configured limit");
                 std::process::exit(1);
@@ -491,6 +520,7 @@ fn main() {
                 settings,
                 corpus,
                 store,
+                patches,
             };
             if serve(server, io::stdin().lock(), io::stdout().lock()).is_err() {
                 eprintln!("wwn-mcp-rust: stdio transport failed");

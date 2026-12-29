@@ -19,6 +19,7 @@ pub enum Command {
 
 #[derive(Debug)]
 pub struct Settings {
+    pub data_dir: PathBuf,
     pub db: PathBuf,
     pub corpus_dir: PathBuf,
     pub manifest: PathBuf,
@@ -125,6 +126,7 @@ impl Settings {
         Ok((
             command.unwrap_or(Command::Serve),
             Self {
+                data_dir: data,
                 db,
                 corpus_dir,
                 manifest,

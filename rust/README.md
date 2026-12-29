@@ -62,13 +62,13 @@ successful corpus.
 | `tools/list` | Advertises only the implemented operations below |
 | `list_projects` | Real manifest-scoped, typed valid-row SQLite project counts |
 | `read_document` | Real indexed chunk or indexed file reference; stricter containment and line-range validation |
-| `resources/list`, `resources/read` | Real `wwn://status` JSON text; no subscriptions or changes advertised |
+| `resources/list`, `resources/read` | Real `wwn://status` and sealed `wwn://patches` JSON text; no subscriptions or changes advertised |
 | `resources/templates/list` | Empty because there are no resource templates |
 | `search_lexical` (candidate-only diagnostic) | Real SQLite FTS5 BM25, exact public Python ASCII tokenization; filters before limit; deterministic chunk-ID tie break; only fully authorized consistent snapshots |
 | `search` | Hybrid FTS5 + exact Python hashing fallback + cosine/RRF/path boosts/filters; explicitly proven hashing snapshots only; not BGE/fastembed |
 | `search_docs`, `search_code`, `find_symbol`, `get_architecture` | Real admitted hashing-only hybrid filters and curated multi-project architecture aggregation with citation deduplication and raw-score sorting |
 | `list_protocols`, `get_protocol` | Actual manifest-authorized typed protocol rows, exact name/interface, family/stability and distinct/format semantics; corpus-only, not runtime conformance |
-| `list_patches`, `get_patch`, `wwn://patches` | **Missing:** actual patch inventory |
+| `list_patches`, `get_patch`, `wwn://patches` | Typed ingestion of real operator-selected sealed patch inventory, authorized repo scope and lookup; no live discovery yet |
 | `list_repos`, `where_to_edit`, `get_capability` | **Missing:** contribution routing/capability contracts |
 | `fetch`, `index` | **Missing:** corpus fetch, incremental write, embed, backup/reset and atomic replacement |
 | Production installer, docs/data migration, host-specific UX | **Missing:** do not replace production launcher |
@@ -186,6 +186,43 @@ mismatched-source rows are excluded before tags are interpreted. Protocol
 inventory/lookup are bounded at 4,096 scanned rows and 512 returned entries
 plus the serialized response limit. These tools return indexed documentation,
 not a current platform registry or conformance claim.
+
+### Sealed patch inventory
+
+Place the actual public generator output `patch_inventory.json` under the
+explicitly selected sealed data directory. This is the only inventory location;
+the Rust reader never scans sibling developer checkouts or dereferences artifact
+paths. The operator supplies a trusted, offline inventory snapshot corresponding
+to the selected manifest. An entry is metadata about a source artifact, not proof
+that the file still exists, was applied, or enables a platform capability.
+
+Missing inventory is reported as such (tool/resource errors); a genuinely empty
+inventory is a successful empty result. The reader admits a bounded 256 KiB
+regular file, refuses symlinks/hardlinks/FIFOs on Unix, checks identity before and
+after admission and before every query, rejects duplicate keys/count mismatches,
+invalid artifact categories/paths/classification, and malformed platform data.
+There is no concurrent writer allowed. Non-Unix native inventory reads are
+explicitly unavailable until a secure native file-opening implementation is
+qualified.
+
+Known patch-source repos must be enabled in the trusted manifest. Disabled or
+unknown repos are omitted from every output and count, and a repo key shared by
+enabled/disabled legacy `wawona` and `wawona-git` aliases is withheld because
+the old generator cannot identify which source produced it. The lookup returns
+the public qualified key/name forms and deterministic ambiguity lists in
+inventory order. Unlike the historical Python first-match shortcut, same-repo
+cross-category ambiguous shorthand also returns an ambiguity, requiring an
+exact key. The resource preserves all authorized entry fields and the list
+omits recipe details just like the public API.
+
+Optional real Python generator + tool/resource oracle:
+```sh
+python3 rust/tests/patch_oracle.py rust/target/release/wwn-mcp-rust
+```
+The oracle generates actual inventory from four synthetic repo layouts, then
+compares 15 exact tool/resource outputs (including multi-repo ambiguity).
+It never scans live checkout roots. Native Rust discovery and transactional
+inventory building remain a separate unimplemented writer phase.
 
 The static contributor routing/capability API remains unimplemented in this
 checkpoint. The public historical catalog still contains obsolete Nix,

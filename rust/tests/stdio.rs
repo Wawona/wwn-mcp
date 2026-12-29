@@ -186,7 +186,9 @@ fn public_host_handshake_and_actual_read_only_tools() {
             "find_symbol",
             "get_architecture",
             "list_protocols",
-            "get_protocol"
+            "get_protocol",
+            "list_patches",
+            "get_patch"
         ]
     );
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["ref"]));
@@ -1397,4 +1399,297 @@ fn protocol_lookup_rejects_malformed_visible_metadata() {
     ]);
     tool_error(&frames, 2);
     tool_error(&frames, 3);
+}
+
+fn patch_entry(repo: &str, category: &str, name: &str) -> Value {
+    let prefix = format!("{repo}/dependencies/{category}/{name}");
+    json!({"repo":repo,"key":format!("{repo}/{category}/{name}"),"software":format!("{category}/{name}"),
+        "category":category,"name":name,"platforms":["ios","linux"],
+        "patch_files":[format!("{prefix}/fix.patch")],
+        "inline_patches":[format!("{prefix}/ios.nix")],
+        "recipes":[format!("{prefix}/ios.nix")]})
+}
+fn patch_manifest(f: &Fixture, extra: &str) {
+    let mut manifest=String::from("[[source]]\nname='wawona'\nproject='wawona'\nkind='local'\npath='checkout'\n[[source]]\nname='wwn-zsh'\nproject='wawona'\nkind='local'\npath='checkout'\n[[source]]\nname='wwn-coreutils'\nproject='coreutils'\nkind='local'\npath='checkout'\nenabled=false\n");
+    manifest.push_str(extra);
+    fs::write(f.path("corpus.toml"), manifest).unwrap();
+}
+fn set_inventory(f: &Fixture, entries: &[Value]) {
+    // Preserve the intentionally non-alphabetical reference order.
+    let body = entries
+        .iter()
+        .map(|e| format!("{}:{}", e["key"], e))
+        .collect::<Vec<_>>()
+        .join(",");
+    fs::write(
+        f.path("patch_inventory.json"),
+        format!("{{\"count\":{},\"entries\":{{{body}}}}}", entries.len()),
+    )
+    .unwrap();
+}
+fn patch_resource(id: u32) -> Value {
+    request(id, "resources/read", json!({"uri":"wwn://patches"}))
+}
+fn parse_patch_resource(frames: &[Value], id: u32) -> Value {
+    serde_json::from_str(
+        frame(frames, id)["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn sealed_patch_inventory_manifest_scope_and_reference_lookup() {
+    let f = Fixture::new();
+    patch_manifest(&f, "");
+    let entries = vec![
+        patch_entry("wwn-zsh", "libs", "zsh"),
+        patch_entry("wawona", "clients", "zsh"),
+        patch_entry("wawona", "libs", "pixman"),
+        patch_entry("wwn-coreutils", "libs", "PRIVATE-ARTIFACT"),
+        patch_entry("unknown-repo", "libs", "PRIVATE-UNKNOWN"),
+    ];
+    set_inventory(&f, &entries);
+    let before = fs::read(f.path("patch_inventory.json")).unwrap();
+    let frames = f.run(&[
+        init("2025-11-25"),
+        initialized(),
+        status(2),
+        tool(3, "list_patches", json!({})),
+        patch_resource(4),
+        tool(5, "get_patch", json!({"software":"wwn-zsh/libs/zsh"})),
+        tool(6, "get_patch", json!({"software":"wwn-zsh/zsh"})),
+        tool(7, "get_patch", json!({"software":"clients/zsh"})),
+        tool(8, "get_patch", json!({"software":"zsh"})),
+        tool(9, "get_patch", json!({"software":"pixman"})),
+        tool(
+            10,
+            "get_patch",
+            json!({"software":"wwn-coreutils/PRIVATE-ARTIFACT"}),
+        ),
+        tool(11, "get_patch", json!({"software":"../secret"})),
+        tool(12, "list_patches", json!({"path":"/tmp/secret"})),
+    ]);
+    assert_eq!(status_json(&frames, 2)["state"], "missing"); // no SQLite file
+    assert_eq!(status_json(&frames, 2)["patch_inventory"]["count"], 3);
+    assert_eq!(
+        status_json(&frames, 2)["patch_inventory"]["runtime_support_claim"],
+        false
+    );
+    let list = tool_json(&frames, 3);
+    let keys: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "wwn-zsh/libs/zsh",
+            "wawona/clients/zsh",
+            "wawona/libs/pixman"
+        ]
+    );
+    assert!(list[0].get("recipes").is_none());
+    let resource = parse_patch_resource(&frames, 4);
+    assert_eq!(resource["count"], 3);
+    assert_eq!(resource["entries"]["wwn-zsh/libs/zsh"], entries[0]);
+    assert_eq!(tool_json(&frames, 5), entries[0]);
+    assert_eq!(tool_json(&frames, 6), entries[0]);
+    assert_eq!(tool_json(&frames, 7), entries[1]);
+    assert_eq!(tool_json(&frames, 8)["ambiguous"], true);
+    assert_eq!(
+        tool_json(&frames, 8)["matches"][0]["key"],
+        "wwn-zsh/libs/zsh"
+    );
+    assert_eq!(tool_json(&frames, 9), entries[2]);
+    assert_eq!(
+        tool_json(&frames, 10)["available"],
+        json!(["wawona/pixman", "wawona/zsh", "wwn-zsh/zsh"])
+    );
+    tool_error(&frames, 11);
+    assert_eq!(frame(&frames, 12)["error"]["code"], -32602);
+    let all = serde_json::to_string(&frames).unwrap();
+    // Unknown lookup only echoes the caller-supplied name, never hidden artifact paths.
+    assert!(!all.contains("unknown-repo"));
+    assert!(!all.contains("wwn-coreutils/dependencies"));
+    assert_eq!(fs::read(f.path("patch_inventory.json")).unwrap(), before);
+    assert!(!f.path("index.sqlite").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn sealed_patch_inventory_missing_empty_malformed_duplicate_and_ambiguous_aliases() {
+    let f = Fixture::new();
+    patch_manifest(&f, "");
+    let requests = [
+        init("2025-11-25"),
+        initialized(),
+        status(2),
+        tool(3, "list_patches", json!({})),
+        patch_resource(4),
+    ];
+    let data = f.run(&requests);
+    assert_eq!(status_json(&data, 2)["patch_inventory"]["state"], "missing");
+    tool_error(&data, 3);
+    assert_eq!(frame(&data, 4)["error"]["code"], -32002);
+    set_inventory(&f, &[]);
+    let data = f.run(&requests);
+    assert_eq!(status_json(&data, 2)["patch_inventory"]["state"], "empty");
+    assert_eq!(tool_json(&data, 3), json!([]));
+    assert_eq!(
+        parse_patch_resource(&data, 4),
+        json!({"count":0,"entries":{}})
+    );
+    for fault in [
+        "json",
+        "count",
+        "duplicate",
+        "escape",
+        "cross-repo",
+        "category",
+        "name",
+        "inline",
+        "platform",
+        "classification",
+        "oversize",
+    ] {
+        let mut entry = patch_entry("wawona", "libs", "zsh");
+        match fault {
+            "json"=>fs::write(f.path("patch_inventory.json"),"malformed").unwrap(),
+            "count"=>fs::write(f.path("patch_inventory.json"),format!("{{\"count\":2,\"entries\":{{\"wawona/libs/zsh\":{entry}}}}}")).unwrap(),
+            "duplicate"=>fs::write(f.path("patch_inventory.json"),format!("{{\"count\":2,\"entries\":{{\"wawona/libs/zsh\":{entry},\"wawona/libs/zsh\":{entry}}}}}")).unwrap(),
+            "oversize"=>fs::write(f.path("patch_inventory.json"),vec![b'x';262_145]).unwrap(),
+            _=>{
+                match fault {
+                    "escape"=>entry["patch_files"]=json!(["wawona/dependencies/libs/zsh/../../private.txt"]),
+                    "cross-repo"=>entry["patch_files"]=json!(["wwn-zsh/dependencies/libs/zsh/private.patch"]),
+                    "category"=>entry["category"]=json!("bad"),
+                    "name"=>entry["name"]=json!("other"),
+                    "inline"=>entry["inline_patches"]=json!(["wawona/dependencies/libs/zsh/other.nix"]),
+                    "platform"=>entry["platforms"]=json!(["unknown"]),
+                    "classification"=>entry["patch_files"]=json!(["wawona/dependencies/libs/zsh/README.md"]),
+                    _=>unreachable!()
+                }
+                set_inventory(&f,&[entry]);
+            }
+        }
+        let data = f.run(&requests);
+        assert_eq!(
+            status_json(&data, 2)["patch_inventory"]["state"],
+            "invalid",
+            "fault={fault}"
+        );
+        tool_error(&data, 3);
+        assert_eq!(frame(&data, 4)["error"]["code"], -32002);
+        assert!(!serde_json::to_string(&data)
+            .unwrap()
+            .contains("private.txt"));
+    }
+    // Legacy inventory keys cannot distinguish an enabled/disabled wawona alias.
+    patch_manifest(
+        &f,
+        "[[source]]\nname='wawona-git'\nproject='wawona'\nkind='git'\nenabled=false\n",
+    );
+    set_inventory(
+        &f,
+        &[
+            patch_entry("wawona", "libs", "zsh"),
+            patch_entry("wwn-zsh", "libs", "zsh"),
+        ],
+    );
+    let data = f.run(&requests);
+    assert_eq!(tool_json(&data, 3).as_array().unwrap().len(), 1);
+    assert_eq!(tool_json(&data, 3)[0]["repo"], "wwn-zsh");
+
+    patch_manifest(&f, "");
+    set_inventory(
+        &f,
+        &[
+            patch_entry("wwn-zsh", "libs", "zsh"),
+            patch_entry("wwn-zsh", "clients", "zsh"),
+        ],
+    );
+    let data = f.run(&[
+        init("2025-11-25"),
+        initialized(),
+        tool(2, "get_patch", json!({"software":"wwn-zsh/zsh"})),
+    ]);
+    assert_eq!(tool_json(&data, 2)["ambiguous"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn sealed_patch_inventory_rejects_links_fifo_and_replacement() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    patch_manifest(&f, "");
+    set_inventory(&f, &[patch_entry("wawona", "libs", "pixman")]);
+    let original = f.path("patch_inventory.json");
+    let alternate = f.path("outside.json");
+    fs::rename(&original, &alternate).unwrap();
+    let requests = [
+        init("2025-11-25"),
+        initialized(),
+        status(2),
+        tool(3, "list_patches", json!({})),
+    ];
+    symlink(&alternate, &original).unwrap();
+    let data = f.run(&requests);
+    tool_error(&data, 3);
+    fs::remove_file(&original).unwrap();
+    fs::hard_link(&alternate, &original).unwrap();
+    let data = f.run(&requests);
+    tool_error(&data, 3);
+    fs::remove_file(&original).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &original,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    let data = f.run(&requests);
+    tool_error(&data, 3);
+    fs::remove_file(&original).unwrap();
+    fs::rename(&alternate, &original).unwrap();
+
+    let mut child = f
+        .process()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    fn call(input: &mut impl Write, output: &mut impl BufRead, v: Value) -> Value {
+        writeln!(input, "{v}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        assert!(output.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str(&line).unwrap()
+    }
+    call(&mut input, &mut output, init("2025-11-25"));
+    writeln!(input, "{}", initialized()).unwrap();
+    let response = call(&mut input, &mut output, tool(2, "list_patches", json!({})));
+    assert_eq!(response["result"]["isError"], false);
+    fs::rename(&original, &alternate).unwrap();
+    fs::copy(&alternate, &original).unwrap();
+    let response = call(&mut input, &mut output, tool(3, "list_patches", json!({})));
+    assert_eq!(response["result"]["isError"], true);
+    let response = call(&mut input, &mut output, patch_resource(4));
+    assert_eq!(response["error"]["code"], -32002);
+    let response = call(&mut input, &mut output, status(5));
+    assert_eq!(
+        status_json(&[response], 5)["patch_inventory"]["state"],
+        "invalid"
+    );
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
