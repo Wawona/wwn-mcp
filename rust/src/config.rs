@@ -179,6 +179,8 @@ pub struct Source {
     pub project: String,
     pub root: PathBuf,
     pub enabled: bool,
+    #[cfg(unix)]
+    root_handle: Option<File>,
 }
 
 pub struct Corpus {
@@ -271,6 +273,13 @@ impl Corpus {
                 }
                 _ => settings.corpus_dir.join(&name),
             };
+            // Never admit an absent/moved root later in this session.
+            #[cfg(unix)]
+            let root_handle = if entry.enabled {
+                admit_root(&root).ok()
+            } else {
+                None
+            };
             result.insert(
                 name.clone(),
                 Source {
@@ -278,6 +287,8 @@ impl Corpus {
                     project,
                     root,
                     enabled: entry.enabled,
+                    #[cfg(unix)]
+                    root_handle,
                 },
             );
         }
@@ -298,20 +309,18 @@ pub fn safe_relative(rel: &str) -> bool {
     !rel.is_empty()
         && rel.len() <= 1024
         && !rel.contains(['\\', '\0', ':'])
+        && !rel.chars().any(char::is_control)
         && rel
             .split('/')
             .all(|p| !p.is_empty() && p != "." && p != ".." && p != ".git")
 }
 
 #[cfg(unix)]
-pub fn read_rooted(root: &Path, rel: &str) -> Fallible<String> {
+fn admit_root(root: &Path) -> Fallible<File> {
     use rustix::fs::{open, openat, Mode, OFlags};
     use std::os::unix::fs::MetadataExt;
     use std::path::Component;
 
-    if !safe_relative(rel) {
-        return Err("invalid document reference");
-    }
     // The configured source root is operator-owned; its final entry must
     // not be a symlink. Canonicalize its ancestry (e.g. macOS /var alias).
     let meta = std::fs::symlink_metadata(root).map_err(|_| "corpus root unavailable")?;
@@ -332,13 +341,36 @@ pub fn read_rooted(root: &Path, rel: &str) -> Fallible<String> {
             _ => return Err("unsafe corpus root"),
         }
     }
-    let mut dir = File::from(dir);
+    let dir = File::from(dir);
     let opened = dir
         .metadata()
         .map_err(|_| "corpus root metadata unavailable")?;
     if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
         return Err("corpus root changed during admission");
     }
+    Ok(dir)
+}
+
+#[cfg(unix)]
+pub fn read_rooted(source: &Source, rel: &str) -> Fallible<String> {
+    use rustix::fs::{openat, Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
+    if !safe_relative(rel) {
+        return Err("invalid document reference");
+    }
+    let root = source
+        .root_handle
+        .as_ref()
+        .ok_or("corpus root not admitted at startup")?;
+    let expected = root
+        .metadata()
+        .map_err(|_| "corpus root metadata unavailable")?;
+    let current = std::fs::symlink_metadata(&source.root).map_err(|_| "corpus root unavailable")?;
+    if !current.is_dir() || current.dev() != expected.dev() || current.ino() != expected.ino() {
+        return Err("corpus root changed since admission");
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut dir = root.try_clone().map_err(|_| "corpus root unavailable")?;
     let mut pieces = rel.split('/').peekable();
     loop {
         let part = pieces.next().ok_or("invalid document reference")?;
@@ -377,6 +409,6 @@ pub fn read_rooted(root: &Path, rel: &str) -> Fallible<String> {
 }
 
 #[cfg(not(unix))]
-pub fn read_rooted(_: &Path, _: &str) -> Fallible<String> {
+pub fn read_rooted(_: &Source, _: &str) -> Fallible<String> {
     Err("rooted file reads are not yet implemented safely on this host")
 }

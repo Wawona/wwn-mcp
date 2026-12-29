@@ -5,7 +5,7 @@ use config::{Command, Corpus, Fallible, Settings};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
-use store::Store;
+use store::{LexicalArgs, Store};
 
 const MAX_INPUT: u64 = 65_536;
 const MAX_OUTPUT: usize = 262_144;
@@ -78,6 +78,15 @@ fn tools() -> Value {
            "start":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}],"default":null},
            "end":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}],"default":null}},
            "required":["ref"],"additionalProperties":false},
+         "annotations":{"readOnlyHint":true}},
+        {"name":"search_lexical","description":"Lexical-only SQLite FTS5 BM25 (lower is better). Requires a fully authorized, consistent sealed FTS snapshot. No vector, semantic or hybrid retrieval.",
+         "inputSchema":{"type":"object","properties":{
+           "query":{"type":"string","maxLength":4096},
+           "kind":{"anyOf":[{"enum":["docs","code","protocol","patch","text"]},{"type":"null"}]},
+           "project":{"anyOf":[{"type":"string"},{"type":"null"}]},
+           "lang":{"anyOf":[{"type":"string"},{"type":"null"}]},
+           "top_k":{"type":"integer","minimum":1,"maximum":32,"default":8}},
+           "required":["query"],"additionalProperties":false},
          "annotations":{"readOnlyHint":true}}
     ]})
 }
@@ -200,7 +209,7 @@ impl Server {
                 let uri = params.get("uri").and_then(Value::as_str);
                 match uri {
                     Some("wwn://status") => {
-                        let status = self.store.status(&self.settings);
+                        let status = self.store.status(&self.settings, &self.corpus);
                         result(
                             id,
                             json!({"contents":[{"uri":"wwn://status","mimeType":"application/json","text":status.to_string()}]}),
@@ -228,6 +237,10 @@ impl Server {
                             error(id, -32602, "Invalid list_projects arguments")
                         }
                     }
+                    Some("search_lexical") => match serde_json::from_value::<LexicalArgs>(args) {
+                        Ok(args) => tool_result(id, self.store.search_lexical(args)),
+                        Err(_) => error(id, -32602, "Invalid search_lexical arguments"),
+                    },
                     Some("read_document") => match serde_json::from_value::<DocumentArgs>(args) {
                         Ok(args) => tool_result(
                             id,
@@ -318,10 +331,10 @@ fn main() {
         eprintln!("wwn-mcp-rust: {e}");
         std::process::exit(2)
     });
-    let mut store = Store::open(&settings);
+    let mut store = Store::open(&settings, &corpus);
     match command {
         Command::Info => {
-            let text = store.status(&settings).to_string();
+            let text = store.status(&settings, &corpus).to_string();
             if text.len() >= MAX_OUTPUT {
                 eprintln!("wwn-mcp-rust: status exceeds configured limit");
                 std::process::exit(1);

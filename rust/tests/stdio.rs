@@ -47,7 +47,7 @@ enabled = false
         db
     }
     fn add_document(db: &Connection, id: &str, source: &str, path: &str, text: &str) {
-        db.execute("INSERT INTO chunks(chunk_id,project,source,path,kind,text,start_line,end_line,url) VALUES(?1,'wawona',?2,?3,'docs',?4,1,3,'https://example.invalid/public-fixture')",
+        db.execute("INSERT INTO chunks(chunk_id,project,source,path,kind,title,text,start_line,end_line,url) VALUES(?1,'wawona',?2,?3,'docs',?3,?4,1,3,'https://example.invalid/public-fixture')",
             params![id,source,path,text]).unwrap();
     }
     fn process(&self) -> Command {
@@ -172,7 +172,7 @@ fn public_host_handshake_and_actual_read_only_tools() {
     assert_eq!(frame(&frames, 2)["result"], json!({}));
     let tools = frame(&frames, 3)["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_projects", "read_document"]);
+    assert_eq!(names, ["list_projects", "read_document", "search_lexical"]);
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["ref"]));
     assert_eq!(
         frame(&frames, 4)["result"]["resources"][0]["uri"],
@@ -184,7 +184,7 @@ fn public_host_handshake_and_actual_read_only_tools() {
     assert_eq!(status["by_project"], json!({"wawona":1}));
     assert_eq!(status["read_only"], true);
     assert_eq!(status["embed_backend"], "not-implemented");
-    assert_eq!(status["last_indexed"], "fixture-only");
+    assert_eq!(status["last_indexed"], Value::Null);
     assert_eq!(
         tool_json(&frames, 6),
         json!([{"project":"wawona","chunks":1}])
@@ -243,7 +243,11 @@ fn indexed_document_path_cannot_escape_or_follow_links() {
             &format!("chunk-{i}"),
             "fixture",
             path,
-            "indexed-fixture",
+            if *path == "good.txt" {
+                "inside"
+            } else {
+                "indexed-fixture"
+            },
         );
     }
     Fixture::add_document(
@@ -253,6 +257,8 @@ fn indexed_document_path_cannot_escape_or_follow_links() {
         "good.txt",
         "SYNTHETIC-DISABLED",
     );
+    db.execute("UPDATE chunks SET end_line=1 WHERE path='good.txt'", [])
+        .unwrap();
     drop(db);
     let mut reqs = vec![init("2025-11-25"), initialized()];
     let bad = [
@@ -426,7 +432,15 @@ fn output_and_file_size_limits_do_not_emit_partial_or_fake_content() {
     let f = Fixture::new();
     let db = f.db();
     Fixture::add_document(&db, "too-large", "fixture", "big.txt", "synthetic");
-    Fixture::add_document(&db, "escaped", "fixture", "escaped.txt", "synthetic");
+    Fixture::add_document(
+        &db,
+        "escaped",
+        "fixture",
+        "escaped.txt",
+        &"\u{1}".repeat(65_536),
+    );
+    db.execute("UPDATE chunks SET end_line=1 WHERE chunk_id='escaped'", [])
+        .unwrap();
     drop(db);
     fs::write(f.path("checkout/big.txt"), vec![b'a'; 65_537]).unwrap();
     fs::write(f.path("checkout/escaped.txt"), vec![1u8; 65_536]).unwrap();
@@ -522,4 +536,336 @@ fn explicit_config_required_and_public_manifest_parses_without_index_access() {
         "missing"
     );
     assert!(!f.path("index.sqlite").exists());
+}
+
+#[test]
+fn scoped_counts_and_metadata_exclude_invalid_rows() {
+    let f = Fixture::new();
+    let db = f.db();
+    Fixture::add_document(&db, "good", "fixture", "guide.md", "public");
+    for (id, source, path, text) in [
+        (
+            "disabled-secret",
+            "disabled",
+            "secret.txt",
+            "DISABLED-SENTINEL",
+        ),
+        (
+            "unknown-secret",
+            "not-listed",
+            "secret.txt",
+            "UNKNOWN-SENTINEL",
+        ),
+        ("wrong-project", "fixture", "secret.txt", "PROJECT-SENTINEL"),
+        ("traversal", "fixture", "../outside", "TRAVERSAL-SENTINEL"),
+        ("malformed", "fixture", "wrong.txt", "MALFORMED-SENTINEL"),
+        ("oversize", "fixture", "huge.txt", &"x".repeat(65_537)),
+    ] {
+        Fixture::add_document(&db, id, source, path, text);
+    }
+    db.execute(
+        "UPDATE chunks SET project='private-project' WHERE chunk_id='wrong-project'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE chunks SET start_line=-1 WHERE chunk_id='malformed'",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE meta SET value=?1 WHERE key='source_shas'", [json!({"fixture":"a".repeat(40),"disabled":"b".repeat(40),"not-listed":"c".repeat(40),"private-project":"PRIVATE-METADATA"}).to_string()]).unwrap();
+    drop(db);
+    let frames = f.run(&[
+        init("2025-11-25"),
+        initialized(),
+        status(2),
+        tool(3, "list_projects", json!({})),
+        tool(4, "read_document", json!({"ref":"good"})),
+        tool(5, "read_document", json!({"ref":"disabled-secret"})),
+        tool(6, "read_document", json!({"ref":"unknown-secret"})),
+        tool(7, "read_document", json!({"ref":"wrong-project"})),
+        tool(8, "read_document", json!({"ref":"traversal"})),
+        tool(9, "read_document", json!({"ref":"malformed"})),
+        tool(10, "read_document", json!({"ref":"oversize"})),
+    ]);
+    let status = status_json(&frames, 2);
+    assert_eq!(status["chunks"], 1);
+    assert_eq!(status["by_kind"], json!({"docs":1}));
+    assert_eq!(status["by_project"], json!({"wawona":1}));
+    assert_eq!(status["source_shas"], json!({"fixture":"a".repeat(40)}));
+    assert_eq!(
+        tool_json(&frames, 3),
+        json!([{"project":"wawona","chunks":1}])
+    );
+    assert_eq!(tool_json(&frames, 4)["text"], "public");
+    for id in 5..=10 {
+        tool_error(&frames, id);
+    }
+    let all = serde_json::to_string(&frames).unwrap();
+    for secret in [
+        "DISABLED-SENTINEL",
+        "UNKNOWN-SENTINEL",
+        "PROJECT-SENTINEL",
+        "TRAVERSAL-SENTINEL",
+        "MALFORMED-SENTINEL",
+        "PRIVATE-METADATA",
+        "private-project",
+    ] {
+        assert!(!all.contains(secret));
+    }
+}
+
+#[test]
+fn duplicate_chunk_schema_is_refused() {
+    let f = Fixture::new();
+    let db = f.db();
+    db.execute_batch(
+        "ALTER TABLE chunks RENAME TO old_chunks; CREATE TABLE chunks AS SELECT * FROM old_chunks;",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        db.execute("INSERT INTO chunks(chunk_id,project,source,path,kind,text,start_line,end_line) VALUES('duplicate','wawona','fixture','a','docs','duplicate',1,1)",[]).unwrap();
+    }
+    drop(db);
+    let rows = f.run(&[
+        init("2025-11-25"),
+        initialized(),
+        status(2),
+        tool(3, "read_document", json!({"ref":"duplicate"})),
+    ]);
+    assert_eq!(status_json(&rows, 2)["state"], "invalid");
+    tool_error(&rows, 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn source_line_mutation_and_root_replacement_are_refused_in_session() {
+    use std::io::{BufRead, BufReader};
+    let f = Fixture::new();
+    let db = f.db();
+    Fixture::add_document(&db, "good", "fixture", "guide.md", "alpha\nbeta\ngamma");
+    drop(db);
+    fs::write(f.path("checkout/guide.md"), "alpha\nbeta\ngamma\n").unwrap();
+    let mut child = f
+        .process()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    fn call(input: &mut impl Write, output: &mut impl BufRead, value: Value) -> Value {
+        writeln!(input, "{value}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        assert!(output.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str(&line).unwrap()
+    }
+    call(&mut input, &mut output, init("2025-11-25"));
+    writeln!(input, "{}", initialized()).unwrap();
+    let good = call(
+        &mut input,
+        &mut output,
+        tool(2, "read_document", json!({"ref":"fixture/guide.md"})),
+    );
+    assert_eq!(good["result"]["isError"], false);
+    fs::write(
+        f.path("checkout/guide.md"),
+        "alpha\nCHANGED-FILE-SENTINEL\ngamma\n",
+    )
+    .unwrap();
+    let bad = call(
+        &mut input,
+        &mut output,
+        tool(3, "read_document", json!({"ref":"fixture/guide.md"})),
+    );
+    assert_eq!(bad["result"]["isError"], true);
+    assert!(!bad.to_string().contains("CHANGED-FILE-SENTINEL"));
+    fs::rename(f.path("checkout"), f.path("original")).unwrap();
+    fs::create_dir(f.path("checkout")).unwrap();
+    fs::write(f.path("checkout/guide.md"), "alpha\nbeta\ngamma\n").unwrap();
+    let bad = call(
+        &mut input,
+        &mut output,
+        tool(4, "read_document", json!({"ref":"fixture/guide.md"})),
+    );
+    assert_eq!(bad["result"]["isError"], true);
+    // A source root never affects the independently sealed chunk reads.
+    let chunk = call(
+        &mut input,
+        &mut output,
+        tool(5, "read_document", json!({"ref":"good"})),
+    );
+    assert_eq!(chunk["result"]["isError"], false);
+    fs::write(f.path("index.sqlite-wal"), "SIDE-CAR-SENTINEL").unwrap();
+    let bad = call(&mut input, &mut output, status(6));
+    assert_eq!(status_json(&[bad], 6)["state"], "invalid");
+    fs::remove_file(f.path("index.sqlite-wal")).unwrap();
+    fs::rename(f.path("index.sqlite"), f.path("original.sqlite")).unwrap();
+    fs::copy(f.path("original.sqlite"), f.path("index.sqlite")).unwrap();
+    let changed = call(&mut input, &mut output, status(7));
+    assert_eq!(status_json(&[changed], 7)["state"], "invalid");
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn dataset_hardlink_rejected() {
+    let f = Fixture::new();
+    drop(f.db());
+    fs::hard_link(f.path("index.sqlite"), f.path("other.sqlite")).unwrap();
+    let frames = f.run(&[init("2025-11-25"), initialized(), status(2)]);
+    assert_eq!(status_json(&frames, 2)["state"], "invalid");
+}
+
+fn add_fts_fixture(db: &Connection) {
+    for (id, kind, lang, title, body) in [
+        (
+            "alpha-strong",
+            "docs",
+            "markdown",
+            "Alpha",
+            "alpha alpha alpha guide",
+        ),
+        ("beta", "code", "rust", "Beta", "beta code"),
+        (
+            "alpha-weak",
+            "code",
+            "rust",
+            "Other",
+            "alpha code with longer description",
+        ),
+        (
+            "unicode",
+            "docs",
+            "markdown",
+            "Unicode",
+            "café façade alpha",
+        ),
+    ] {
+        Fixture::add_document(db, id, "fixture", &format!("{id}.txt"), body);
+        db.execute(
+            "UPDATE chunks SET kind=?1,lang=?2,title=?3 WHERE chunk_id=?4",
+            params![kind, lang, title, id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chunks_fts(chunk_id,title,text) VALUES(?1,?2,?3)",
+            params![id, title, body],
+        )
+        .unwrap();
+    }
+}
+#[test]
+fn lexical_bm25_matches_sqlite_filtered_and_literal() {
+    let f = Fixture::new();
+    let db = f.db();
+    add_fts_fixture(&db);
+    let expected:Vec<String>=db.prepare(r#"SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH '"alpha"' ORDER BY bm25(chunks_fts),chunk_id"#).unwrap().query_map([],|r|r.get(0)).unwrap().map(Result::unwrap).collect();
+    drop(db);
+    let frames = f.run(&[
+        init("2025-11-25"),
+        initialized(),
+        tool(2, "search_lexical", json!({"query":"alpha"})),
+        tool(
+            3,
+            "search_lexical",
+            json!({"query":"alpha","kind":"code","project":"wawona","lang":"rust","top_k":1}),
+        ),
+        tool(
+            4,
+            "search_lexical",
+            json!({"query":"alpha\" NEAR( beta) *"}),
+        ),
+        tool(5, "search_lexical", json!({"query":"東京☃"})),
+        tool(6, "search_lexical", json!({"query":"café"})),
+        tool(7, "search_lexical", json!({"query":"alpha","top_k":33})),
+        tool(8, "search", json!({"query":"alpha"})),
+        tool(9, "search_lexical", json!({"query":"alpha"})),
+    ]);
+    let actual = tool_json(&frames, 2);
+    let ids: Vec<_> = actual
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["chunk_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(actual, tool_json(&frames, 9));
+    assert_eq!(tool_json(&frames, 3)[0]["chunk_id"], "alpha-weak");
+    assert!(tool_json(&frames, 4)
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["chunk_id"] == "beta"));
+    assert_eq!(tool_json(&frames, 5), json!([]));
+    // Python tokenization splits café to "caf", not unicode prefix matching.
+    assert_eq!(tool_json(&frames, 6), json!([]));
+    tool_error(&frames, 7);
+    assert_eq!(frame(&frames, 8)["error"]["code"], -32602);
+}
+
+#[test]
+fn lexical_mixed_or_stale_fts_cannot_leak_bm25_statistics() {
+    for fault in ["stale", "duplicate", "missing", "hidden", "oversize"] {
+        let f = Fixture::new();
+        let db = f.db();
+        add_fts_fixture(&db);
+        match fault {
+            "stale" => {
+                db.execute(
+                    "UPDATE chunks_fts SET text='STALE-SENTINEL' WHERE chunk_id='beta'",
+                    [],
+                )
+                .unwrap();
+            }
+            "duplicate" => {
+                db.execute(
+                    "INSERT INTO chunks_fts SELECT * FROM chunks_fts WHERE chunk_id='beta'",
+                    [],
+                )
+                .unwrap();
+            }
+            "missing" => {
+                db.execute("DELETE FROM chunks_fts WHERE chunk_id='beta'", [])
+                    .unwrap();
+            }
+            "hidden" => {
+                Fixture::add_document(&db, "hidden", "disabled", "secret.txt", "HIDDEN-SENTINEL");
+                db.execute(
+                    "UPDATE chunks SET title='hidden' WHERE chunk_id='hidden'",
+                    [],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO chunks_fts VALUES('hidden','hidden','HIDDEN-SENTINEL')",
+                    [],
+                )
+                .unwrap();
+            }
+            "oversize" => {
+                db.execute(
+                    "UPDATE chunks SET title=?1 WHERE chunk_id='beta'",
+                    ["x".repeat(1025)],
+                )
+                .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        drop(db);
+        let frames = f.run(&[
+            init("2025-11-25"),
+            initialized(),
+            tool(2, "search_lexical", json!({"query":"alpha"})),
+            status(3),
+        ]);
+        tool_error(&frames, 2);
+        assert!(!frames[1].to_string().contains("SENTINEL"));
+        assert_eq!(
+            status_json(&frames, 3)["chunks"],
+            if fault == "oversize" { 3 } else { 4 }
+        );
+    }
 }

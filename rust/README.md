@@ -46,6 +46,8 @@ no embedding model is initialized.
 Use an offline, immutable copy of a checkpointed SQLite database, with no
 -wal, -shm, or -journal file and no concurrent writer. The candidate won't
 create, reset, migrate, download, or write an index. It refuses sidecar files,
+checks snapshot identity at admission and each operation (Unix: device, inode,
+ctime and hardlink count; all hosts: regular file, length and mtime),
 uses SQLite's read-only immutable connection, defensive mode, trusted schema
 off, query-only settings and per-call query budget. A missing or incompatible
 schema reports an explicit state rather than pretending to be a zero-result
@@ -58,10 +60,11 @@ successful corpus.
 | `serve` / bare stdio, initialize, initialized, ping | Implemented for a single sequential JSON-RPC session |
 | `info` | Implemented: explicit snapshot availability, counts and provenance metadata |
 | `tools/list` | Advertises only the implemented operations below |
-| `list_projects` | Real SQLite project counts |
+| `list_projects` | Real manifest-scoped, typed valid-row SQLite project counts |
 | `read_document` | Real indexed chunk or indexed file reference; stricter containment and line-range validation |
 | `resources/list`, `resources/read` | Real `wwn://status` JSON text; no subscriptions or changes advertised |
 | `resources/templates/list` | Empty because there are no resource templates |
+| `search_lexical` (candidate-only diagnostic) | Real SQLite FTS5 BM25, exact public Python ASCII tokenization; filters before limit; deterministic chunk-ID tie break; only fully authorized consistent snapshots |
 | `search`, `search_docs`, `search_code`, `find_symbol`, `get_architecture` | **Missing:** hybrid lexical/vector retrieval, RRF, ranking and filters |
 | `list_protocols`, `get_protocol` | **Missing:** protocol query and typed result parity |
 | `list_patches`, `get_patch`, `wwn://patches` | **Missing:** actual patch inventory |
@@ -70,14 +73,26 @@ successful corpus.
 | Production installer, docs/data migration, host-specific UX | **Missing:** do not replace production launcher |
 
 Tool argument names/types, required fields, and real text content follow the
-public Python API for the two supported tools; this is not byte-for-byte
+public Python API for list_projects/read_document; this is not byte-for-byte
 schema or ranking parity. Unimplemented calls return explicit MCP errors.
+Status and project counts include only rows with an authorized enabled source/
+project pair, bounded valid typed fields and unique chunk identifiers. Source SHA
+metadata is restricted to visible sources and full 40/64-digit hex values; global
+`last_indexed` is deliberately withheld because it may refer to excluded sources.
+
 The `read_document` file form requires the requested source/path to occur in
 the selected index and the source to be enabled, rather than offering
 arbitrary filesystem access. It rejects traversal, symlinks, hard links,
 FIFOs and non-regular files; Unix reads use a directory-descriptor walk with
 `NOFOLLOW` for every untrusted component. The configured source root is
-operator-trusted; its root identity is verified before reading. Non-Unix
+operator-trusted; on Unix a directory descriptor is held from startup and
+replacement is rejected. Every requested line must match the exact line range
+of an authorized indexed chunk; stale, transformed or truncated content is
+refused rather than exposing unindexed material. Use chunk IDs when exact file
+line coverage cannot be proven. This intentionally narrows the Python file
+reader. Both the database and roots must still be operator-selected, sealed
+offline copies: these checks do not establish general TOCTOU safety against a
+concurrent hostile writer or prove deep snapshot immutability. Non-Unix
 rooted file reads currently fail explicitly (indexed chunk reads remain
 available). This is a deliberate limitation until a secure native Windows
 path implementation is qualified.
@@ -101,8 +116,20 @@ and inherited override rejection. Parsing the public manifest does not read
 the source roots. No live/private index, model cache, agent configuration,
 or corpus downloads are used.
 
-Next: compare actual retrieval against the existing Python golden fixtures,
-implement pinned compatible embedding metadata and FTS + vector/RRF before
-advertising search, then transactional indexing and backup/refusal tests.
+The lexical diagnostic never advertises hybrid retrieval. Its BM25 corpus-wide
+statistics could leak excluded rows; therefore the candidate refuses mixed,
+malformed, stale, missing or duplicate FTS entries, rather than filtering only
+after scoring. It checks exact canonical FTS5 schema, one FTS entry per chunk
+and title/text equality with the index, before ranking. The public Python
+`Store._fts_search` oracle is separately runnable using standard-library-only
+Python against synthetic fixtures (not a runtime dependency):
+
+```sh
+python3 rust/tests/lexical_oracle.py rust/target/release/wwn-mcp-rust
+```
+
+Next: implement pinned compatible embedding metadata and vector/RRF before
+advertising hybrid search, with actual public golden fixture comparison;
+transactional indexing and backup/refusal tests remain open.
 Port the remaining catalog/routing/protocol/patch APIs and verify host
 handshakes and platform parity before changing any launcher.
