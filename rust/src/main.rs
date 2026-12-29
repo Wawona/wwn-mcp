@@ -1,6 +1,9 @@
 mod catalog;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod chunk;
 mod config;
 mod hybrid;
+mod index;
 mod patches;
 mod store;
 
@@ -490,7 +493,7 @@ fn serve(mut server: Server, mut input: impl BufRead, mut out: impl Write) -> io
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["--help"] || args == ["-h"] {
-        println!("wwn-mcp-rust --data-dir DIR --manifest FILE [serve|info]\nRead-only migration candidate. Requires an explicit sealed dataset snapshot; not a production replacement.");
+        println!("wwn-mcp-rust --data-dir DIR --manifest FILE [serve|info|index]\nIndex creates a new local sealed snapshot only; no overwrite. Requires an explicit sealed dataset snapshot; not a production replacement.");
         return;
     }
     let (command, settings) = Settings::load(args).unwrap_or_else(|e| {
@@ -501,9 +504,20 @@ fn main() {
         eprintln!("wwn-mcp-rust: {e}");
         std::process::exit(2)
     });
+    if matches!(command, Command::Index) {
+        match index::build(&settings, &corpus) {
+            Ok(receipt) => println!("{receipt}"),
+            Err(reason) => {
+                eprintln!("wwn-mcp-rust: {reason}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let mut store = Store::open(&settings, &corpus);
     let patches = patches::Inventory::load(&settings, &corpus);
     match command {
+        Command::Index => unreachable!(),
         Command::Info => {
             let mut status = store.status(&settings, &corpus);
             status["patch_inventory"] = patches.status();

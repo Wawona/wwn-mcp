@@ -15,6 +15,7 @@ pub type Fallible<T> = Result<T, &'static str>;
 pub enum Command {
     Serve,
     Info,
+    Index,
 }
 
 #[derive(Debug)]
@@ -88,7 +89,12 @@ impl Settings {
                 }
                 "serve" if command.is_none() => command = Some(Command::Serve),
                 "info" if command.is_none() => command = Some(Command::Info),
-                _ => return Err("unsupported command or option; this is the read-only candidate"),
+                "index" if command.is_none() => command = Some(Command::Index),
+                _ => {
+                    return Err(
+                        "unsupported command or option; this is the sealed snapshot candidate",
+                    )
+                }
             }
         }
         let data = absolute(data.ok_or("explicit --data-dir or WWN_MCP_DATA_DIR required")?)?
@@ -137,7 +143,7 @@ impl Settings {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SourceKind {
     Git,
@@ -147,6 +153,9 @@ pub enum SourceKind {
 }
 fn default_kind() -> SourceKind {
     SourceKind::Git
+}
+fn default_platform() -> Vec<String> {
+    vec!["all".into()]
 }
 fn enabled() -> bool {
     true
@@ -159,6 +168,14 @@ struct RawSource {
     #[serde(default = "default_kind")]
     kind: SourceKind,
     path: Option<PathBuf>,
+    #[serde(default)]
+    include: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    #[serde(default = "default_platform")]
+    platform: Vec<String>,
+    stability: Option<String>,
+    license: Option<String>,
     #[serde(default = "enabled")]
     enabled: bool,
 }
@@ -181,6 +198,12 @@ pub struct Source {
     pub project: String,
     pub root: PathBuf,
     pub enabled: bool,
+    pub kind: SourceKind,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub platform: Vec<String>,
+    pub stability: Option<String>,
+    pub license: Option<String>,
     #[cfg(unix)]
     root_handle: Option<File>,
 }
@@ -289,6 +312,12 @@ impl Corpus {
                     project,
                     root,
                     enabled: entry.enabled,
+                    kind: entry.kind,
+                    include: entry.include,
+                    exclude: entry.exclude,
+                    platform: entry.platform,
+                    stability: entry.stability,
+                    license: entry.license,
                     #[cfg(unix)]
                     root_handle,
                 },
@@ -391,7 +420,7 @@ pub fn read_rooted(source: &Source, rel: &str) -> Fallible<String> {
                 Mode::empty(),
             )
             .map_err(|_| "document path unavailable or unsafe")?;
-            let file = File::from(fd);
+            let mut file = File::from(fd);
             let meta = file
                 .metadata()
                 .map_err(|_| "document metadata unavailable")?;
@@ -399,11 +428,36 @@ pub fn read_rooted(source: &Source, rel: &str) -> Fallible<String> {
                 return Err("document must be a bounded regular file with one hard link");
             }
             let mut bytes = Vec::new();
-            file.take(MAX_FILE + 1)
+            (&mut file)
+                .take(MAX_FILE + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|_| "document read failed")?;
             if bytes.len() as u64 > MAX_FILE {
                 return Err("document size exceeds limit");
+            }
+            let after = file
+                .metadata()
+                .map_err(|_| "document metadata unavailable")?;
+            if (
+                meta.dev(),
+                meta.ino(),
+                meta.len(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.nlink(),
+            ) != (
+                after.dev(),
+                after.ino(),
+                after.len(),
+                after.mtime(),
+                after.mtime_nsec(),
+                after.ctime(),
+                after.ctime_nsec(),
+                after.nlink(),
+            ) {
+                return Err("document changed during read");
             }
             return String::from_utf8(bytes).map_err(|_| "document is not UTF-8");
         }

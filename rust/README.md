@@ -1,4 +1,4 @@
-# Rust WWN-MCP: read-only migration candidate
+# Rust WWN-MCP: sealed snapshot migration candidate
 
 This standalone binary coexists with the Python server. **Do not replace the
 production `wwn-mcp` command, point this at a live index, or remove the Python
@@ -44,8 +44,9 @@ config and selects the authorized source roots. Default snapshot paths are
 no embedding model is initialized.
 
 Use an offline, immutable copy of a checkpointed SQLite database, with no
--wal, -shm, or -journal file and no concurrent writer. The candidate won't
-create, reset, migrate, download, or write an index. It refuses sidecar files,
+-wal, -shm, or -journal file and no concurrent writer. The `serve` and `info` reader never creates, resets, migrates, downloads,
+or writes an index. The separate, explicit local `index` CLI creates only a
+new destination (see below). The reader refuses sidecar files,
 checks snapshot identity at admission and each operation (Unix: device, inode,
 ctime and hardlink count; all hosts: regular file, length and mtime),
 uses SQLite's read-only immutable connection, defensive mode, trusted schema
@@ -70,7 +71,8 @@ successful corpus.
 | `list_protocols`, `get_protocol` | Actual manifest-authorized typed protocol rows, exact name/interface, family/stability and distinct/format semantics; corpus-only, not runtime conformance |
 | `list_patches`, `get_patch`, `wwn://patches` | Typed ingestion of real operator-selected sealed patch inventory, authorized repo scope and lookup; no live discovery yet |
 | `list_repos`, `where_to_edit`, `get_capability` | **Missing:** contribution routing/capability contracts |
-| `fetch`, `index` | **Missing:** corpus fetch, incremental write, embed, backup/reset and atomic replacement |
+| `index` | Explicit literal local files, transactional new sealed hashing snapshot; full rebuild, no overwrite or live source discovery |
+| `fetch`, incremental index, backup/reset/replacement | **Missing:** network fetch, broad discovery, incremental updates and replacing an existing destination |
 | Production installer, docs/data migration, host-specific UX | **Missing:** do not replace production launcher |
 
 Tool argument names/types, required fields, and real text content follow the
@@ -230,7 +232,86 @@ wwn-ssh and platform assertions; do not present it as live North Star
 authority. Preserve it as a separately versioned historical source when
 porting and distinguish it from current executable capability admission.
 
-Next: actual BGE-compatible retrieval and metadata migration/indexing are
-still missing; transactional indexing and backup/refusal tests remain open.
+### Explicit new local snapshot writer (macOS/Linux implementation)
+
+The separately invoked `index` CLI writes only a new snapshot into an existing
+owner-controlled output directory. The manifest must explicitly list literal
+relative file names for enabled **local** sources. Example manifest for an
+operator-owned offline directory of fixture files:
+
+```toml
+[[source]]
+name = "fixture"
+project = "wawona"
+kind = "local"
+path = "source"
+include = ["guide.md", "src/main.rs", "protocol.xml"]
+platform = ["all"]
+license = "MIT"
+stability = "stable"
+```
+
+```sh
+rust/target/release/wwn-mcp-rust --data-dir /absolute/new-output-dir \
+  --manifest /absolute/fixture-corpus.toml index
+rust/target/release/wwn-mcp-rust --data-dir /absolute/new-output-dir \
+  --manifest /absolute/fixture-corpus.toml serve
+```
+
+The output directory must be owned by the effective user and not group/world
+writable. The writer takes a nonblocking exclusive directory lock and refuses
+existing `index.sqlite`, SQLite sidecars, an old patch inventory, or an alternate
+database path. It never deletes or overwrites those artifacts. Use a new
+directory for each rebuild, including when sources are unchanged, changed or
+deleted; remove deleted files from the explicit manifest for the next rebuild.
+This is **not incremental indexing**. No automatic glob discovery, exclude
+patterns, source downloads, Git/web-mirror crawling, or implicit sibling
+checkouts are performed. The 1,024-file, 64 KiB/file, 16 MiB source text and
+hashing admission budgets fail closed. Roots and files must be sealed offline;
+directory-descriptor walks reject traversal, symlinks, hardlinks, FIFOs and
+changed-during-read identities. Disabled sources and unlisted files are not read.
+
+Supported chunkers: Markdown headings, public heuristic code symbols plus
+overlapping 60-line windows, plain text/JSON, patch whole-file chunks and
+Wayland XML interface/request/event/enum extraction with DTD/entity loading
+prohibited. Malformed/non-protocol XML is only text, not protocol evidence.
+HTML/PDF and other unsupported formats explicitly refuse the index. Chunk IDs,
+content hashes, metadata and float32 hashing vectors use the public legacy
+algorithms with SHA-1/MD5 for compatibility identifiers/feature hashing only,
+not security; local origin provides path citations and explicit manifest
+license/stability/platform tags, not a fabricated Git commit or remote URL.
+Metadata is not a current platform capability statement.
+
+A private staging directory and SQLite transaction hold the entire new DB.
+The writer runs SQLite integrity and FTS checks plus the **same exact sealed
+reader visibility, FTS consistency and rehashing admission** before publication.
+It closes and flushes the DB/stage, then atomically publishes via macOS/Linux
+kernel no-replace rename; directory fsync succeeds or is explicitly reported as
+`directory-sync-failed` after publication. The rename is the commit point: a
+signal before the final check rolls back/discards unpublished staging; a signal
+racing that atomic operation may publish the complete DB. No failure path
+removes existing or already-published snapshots. Cooperative SIGINT/SIGTERM and
+ordinary failures clean owned staging, leaving no output. SIGKILL/power loss
+can leave a private random staging directory, which is not a published snapshot;
+do not automatically delete an unverified abandoned path. This is not
+protection against a concurrent hostile same-user filesystem writer. macOS
+execution is qualified; Linux uses the corresponding kernel no-replace API but
+requires hosted verification; other host writers explicitly refuse.
+
+Optional actual Python index oracle:
+
+```sh
+python3 rust/tests/index_oracle.py rust/target/release/wwn-mcp-rust
+```
+
+The oracle compares all 15 indexed rows/IDs/text/content hashes/tags/float32
+embeddings/FTS rows generated by public `_index_source` across 9 literal fixture
+files, plus 8 exact index-to-serve hybrid results. Additional real subprocess
+tests exercise new→serve, unchanged/mutated/deleted rebuild, previous snapshot
+byte preservation, invalid-path/duplicate-ID failures after staging, locked
+destination rejection, and actual SIGTERM before publication.
+
+Next: actual BGE-compatible retrieval, fetch, incremental updates, transactional
+patch generation and data migration/verified replacement are still missing.
 Port the remaining catalog/routing/protocol/patch APIs and verify host
 handshakes and platform parity before changing any launcher.

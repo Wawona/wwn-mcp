@@ -9,12 +9,12 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-const MAX_DIM_WORK: usize = 4_000_000;
-const MAX_TEXT_WORK: usize = 16 * 1024 * 1024;
-const VERSION: &str = "python-md5-ascii-lower-l2-v1";
-const FORMAT: &str = "f32-le";
+pub(crate) const MAX_DIM_WORK: usize = 4_000_000;
+pub(crate) const MAX_TEXT_WORK: usize = 16 * 1024 * 1024;
+pub(crate) const VERSION: &str = "python-md5-ascii-lower-l2-v1";
+pub(crate) const FORMAT: &str = "f32-le";
 
-fn hash_embed(text: &str, dim: usize) -> Vec<f64> {
+pub(crate) fn hash_embed(text: &str, dim: usize) -> Vec<f64> {
     let lower = text.to_lowercase();
     let mut vector = vec![0.0f64; dim];
     for token in lower

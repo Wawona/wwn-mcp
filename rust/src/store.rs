@@ -256,6 +256,19 @@ fn open_snapshot(path: &Path, corpus: &Corpus) -> Fallible<(Connection, Snapshot
     Ok((db, identity))
 }
 
+/// Writer admission uses the exact same immutable reader and proofs before
+/// publication, so it cannot seal a database the candidate would refuse.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn verify_candidate(path: &Path, settings: &Settings, corpus: &Corpus) -> Fallible<()> {
+    let (mut db, identity) = open_snapshot(path, corpus)?;
+    set_budget(&mut db)?;
+    verify_fts(&db)?;
+    set_budget(&mut db)?;
+    crate::hybrid::admit_hashing(&db, settings)?;
+    identity.verify()?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(settings: &Settings, corpus: &Corpus) -> Self {
         match fs::symlink_metadata(&settings.db) {
@@ -363,7 +376,7 @@ impl Store {
 
     pub fn status(&mut self, settings: &Settings, corpus: &Corpus) -> Value {
         let hashing_admitted = matches!(self, Self::Open(_,_,admission) if admission.hashing);
-        let base = json!({"transport":"stdio", "read_only":true, "indexing_supported":false,
+        let base = json!({"transport":"stdio", "read_only":true, "indexing_supported":false, "local_index_cli_supported":cfg!(any(target_os="macos",target_os="linux")),
                           "embed_backend":if hashing_admitted {"hashing"} else {"not-admitted"}, "vector_backend":if hashing_admitted {"bruteforce"} else {"not-admitted"},
                           "lexical_backend":"fts5-requires-authorized-consistent-snapshot", "hybrid_search_supported":hashing_admitted,
                           "model":settings.model,"embed_dim":settings.dim});
