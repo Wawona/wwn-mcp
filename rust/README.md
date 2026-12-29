@@ -424,3 +424,68 @@ Measured on the user's M1 MacBook Air, same synthetic fixture:
 Figures are environment- and workload-specific, not production SLAs. The byte,
 row, text, SQL and wall limits still fail closed. Network fetch and real BGE
 admission remain separate gates.
+
+### Actual public Wawona corpus qualification (2026-12-29)
+
+The synthetic fixtures are supplemented by a **bounded actual public-source**
+replay. Credential-free public `git ls-remote` observed Wawona's development
+ref at `557976c140e038c2cc1dcfc83e5ce50121384cc2` on 2026-12-29. The replay
+uses that immutable commit's already available public Git objects; it never
+fetches, reads a worktree, follows a submodule or uses a user's live index.
+
+```sh
+rust/tests/public_corpus_qualification.sh \
+  /absolute/already-available-public-Wawona-repo \
+  rust/target/release/wwn-mcp-rust /absolute/existing-output-parent
+```
+
+Requires Git, Bash and jq for the qualification assertions (not the MCP
+runtime). The script copies only the selected commit, complete ancestor tree
+bytes, ten explicitly enumerated documentation/manifest blobs and the public
+`.gitattributes` metadata required by Git's tree validation. Each object is
+recomputed and matched to its original ID. This bounded literal-scope object
+subset is **not a complete mirror**, cannot resolve unselected objects, and
+is not a new fabricated commit. No network or user Git settings are admitted.
+Raw object copying has a 25 MiB total cap and 1 MiB individual cap. The original
+source checkout and any existing snapshots are never modified.
+
+At candidate `0a589d34e072387fef3816b6e308efe27379862c`:
+
+- 17 public Git objects, 64,729 raw bytes, ten selected files; 50 actual
+  chunks (46 docs / 4 text), 384-dimensional deterministic hashing vectors,
+  sealed SQLite file 348,160 bytes, directory sync confirmed.
+- Real `initialize`, project counts, hybrid search, lexical search,
+  `search_docs`, architecture retrieval and status calls. Every search
+  result cited the immutable public Git commit. Hybrid status went from
+  pending to admitted after real vector/FTS validation, **not BGE**.
+- Read the indexed `platforms.json` chunk through its returned ID and compared
+  bytes to lines 1–60 of the actual Git blob. Bare mirror path reads and
+  unavailable `get_capability` were explicitly refused. The actual declared
+  inventory contains 15 distinct targets, not 15 verified products.
+- Local receipt SHA-256s: object ledger
+  `5dc1a0f6dfc88e499e6e044ac2802e422f2451031785cdbe2cd5f61e236dab77`,
+  SQLite `4dbdd201e92526c54fa8dffe22e6fe4aafa174af2c75e5b24cb4f69d3e104434`,
+  protocol responses
+  `9148e2710c92d9a975896729e1c1e74e0e9cc68c45e0376e375ea4aa834d01d1`,
+  chunk response `d47c6ede37c51019c9687d2a2e82b9e0b58ddae85707608a5766ee0b3a87e0cc`.
+  Receipts belong to this local qualification; the script regenerates them in
+  its new private run directory instead of committing indexed public text.
+
+**Current-policy boundary:** the selected development `platforms.json` is
+an authoritative declaration of scope at its pin, not proof of tested
+availability. Its `DESKTOP_TARGETS` includes Linux while the prose
+`docs/agent-rules/wawona-all-targets.md` omits Linux; its iOS notes still
+specify no Machines/Settings tab bar, an outdated direction relative to the
+current design. The same pin's historical concept and availability labels
+must therefore not be interpreted as present-day native product evidence.
+Public draft ref observations were North Star #259
+`8f293089be71c745d82605baf415681db3e9c436` (not locally available for audit),
+Apple OS longevity #294 `8f021d19988712d0ed4735c0d6dd10057bdb7502`, and
+North Star gate #295 `a2d91220f7957419573f000c64d855016971e449`.
+The latter two locally inspected draft objects separately address longevity
+rules and retention of platform identities/laws; they are not merged into
+this development snapshot and were not indexed as if they were.
+A typed capability API must distinguish intended scope, policy limits,
+implementation claims and actual independent evidence at a resolved pin.
+It remains unavailable rather than hardcoding the obsolete catalog or
+claiming that the retrieved documentation proves release readiness.
