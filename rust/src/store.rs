@@ -14,12 +14,12 @@ const MAX_META: usize = 32_768;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LexicalArgs {
-    query: String,
-    kind: Option<String>,
-    project: Option<String>,
-    lang: Option<String>,
+    pub(crate) query: String,
+    pub(crate) kind: Option<String>,
+    pub(crate) project: Option<String>,
+    pub(crate) lang: Option<String>,
     #[serde(default = "default_top_k")]
-    top_k: u32,
+    pub(crate) top_k: u32,
 }
 fn default_top_k() -> u32 {
     8
@@ -27,7 +27,7 @@ fn default_top_k() -> u32 {
 
 // Public Python Store._fts_search tokenization: [A-Za-z0-9_]+,
 // quotes each token and joins with OR; no FTS syntax from caller input.
-fn lexical_match(query: &str) -> Fallible<String> {
+pub(crate) fn lexical_match(query: &str) -> Fallible<String> {
     if query.len() > 4096 {
         return Err("search query exceeds limit");
     }
@@ -45,10 +45,16 @@ fn lexical_match(query: &str) -> Fallible<String> {
         .join(" OR "))
 }
 
+#[derive(Default)]
+pub(crate) struct Admission {
+    fts: bool,
+    hashing: bool,
+}
+
 pub enum Store {
     Missing,
     Invalid(&'static str),
-    Open(Connection, SnapshotIdentity),
+    Open(Connection, SnapshotIdentity, Admission),
 }
 
 /// SQLite immutable URIs are only for an operator-selected sealed snapshot;
@@ -255,7 +261,7 @@ impl Store {
         match fs::symlink_metadata(&settings.db) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::Missing,
             _ => match open_snapshot(&settings.db, corpus) {
-                Ok((db, identity)) => Self::Open(db, identity),
+                Ok((db, identity)) => Self::Open(db, identity, Admission::default()),
                 Err(e) => Self::Invalid(e),
             },
         }
@@ -265,11 +271,49 @@ impl Store {
         match self {
             Self::Missing => Err("dataset missing; supply a sealed snapshot"),
             Self::Invalid(e) => Err(e),
-            Self::Open(db, identity) => {
+            Self::Open(db, identity, _) => {
                 identity.verify()?;
                 set_budget(db)?;
                 Ok(db)
             }
+        }
+    }
+
+    fn admitted_fts(&mut self) -> Fallible<&mut Connection> {
+        match self {
+            Self::Open(db, identity, admission) => {
+                identity.verify()?;
+                set_budget(db)?;
+                if !admission.fts {
+                    verify_fts(db)?;
+                    identity.verify()?;
+                    admission.fts = true;
+                }
+                Ok(db)
+            }
+            _ => self.connection(),
+        }
+    }
+
+    pub fn search_hybrid(&mut self, settings: &Settings, args: LexicalArgs) -> Fallible<Value> {
+        validate_search(&args)?;
+        let pattern = lexical_match(&args.query)?;
+        crate::hybrid::check_metadata(self.connection()?, settings)?;
+        self.admitted_fts()?;
+        match self {
+            Self::Open(db, identity, admission) => {
+                if !admission.hashing {
+                    set_budget(db)?;
+                    crate::hybrid::admit_hashing(db, settings)?;
+                    identity.verify()?;
+                    admission.hashing = true;
+                }
+                set_budget(db)?;
+                let result = crate::hybrid::search(db, settings, args, &pattern)?;
+                identity.verify()?;
+                Ok(result)
+            }
+            _ => Err("dataset unavailable"),
         }
     }
 
@@ -286,9 +330,10 @@ impl Store {
     }
 
     pub fn status(&mut self, settings: &Settings, corpus: &Corpus) -> Value {
+        let hashing_admitted = matches!(self, Self::Open(_,_,admission) if admission.hashing);
         let base = json!({"transport":"stdio", "read_only":true, "indexing_supported":false,
-                          "embed_backend":"not-implemented", "vector_backend":"not-implemented",
-                          "lexical_backend":"fts5-requires-authorized-consistent-snapshot", "hybrid_search_supported":false,
+                          "embed_backend":if hashing_admitted {"hashing"} else {"not-admitted"}, "vector_backend":if hashing_admitted {"bruteforce"} else {"not-admitted"},
+                          "lexical_backend":"fts5-requires-authorized-consistent-snapshot", "hybrid_search_supported":hashing_admitted,
                           "model":settings.model,"embed_dim":settings.dim});
         let db = match self.connection() {
             Ok(db) => db,
@@ -298,12 +343,26 @@ impl Store {
                 } else {
                     "invalid"
                 };
-                return merge(base, json!({"state":state,"error":reason}));
+                return merge(
+                    base,
+                    json!({"state":state,"error":reason,"hybrid_search_supported":false,"embed_backend":"not-admitted","vector_backend":"not-admitted"}),
+                );
             }
         };
+        let hybrid_state = if hashing_admitted {
+            "admitted-hashing"
+        } else if crate::hybrid::check_metadata(db, settings).is_ok() {
+            "pending-vector-admission"
+        } else {
+            "unsupported-or-unproven-embedding"
+        };
+        let base = merge(base, json!({"hybrid_state":hybrid_state}));
         match stats(db, corpus) {
             Ok(value) => merge(base, value),
-            Err(reason) => merge(base, json!({"state":"invalid","error":reason})),
+            Err(reason) => merge(
+                base,
+                json!({"state":"invalid","error":reason,"hybrid_search_supported":false,"embed_backend":"not-admitted","vector_backend":"not-admitted"}),
+            ),
         }
     }
 
@@ -311,52 +370,9 @@ impl Store {
     /// BM25 scores from mixed/invalid/duplicate FTS rows: document-frequency
     /// statistics are global and can indirectly disclose excluded content.
     pub fn search_lexical(&mut self, args: LexicalArgs) -> Fallible<Value> {
-        if !(1..=32).contains(&args.top_k)
-            || args.kind.as_ref().is_some_and(|k| {
-                !matches!(k.as_str(), "docs" | "code" | "protocol" | "patch" | "text")
-            })
-            || args
-                .project
-                .as_ref()
-                .is_some_and(|p| !config::valid_name(p))
-            || args.lang.as_ref().is_some_and(|p| !config::valid_name(p))
-        {
-            return Err("invalid lexical filters or result limit");
-        }
+        validate_search(&args)?;
         let pattern = lexical_match(&args.query)?;
-        let db = self.connection()?;
-        // FTS5 virtual-table reads are genuine SQLite BM25. Require the
-        // public schema and one exact FTS entry per visible chunk before
-        // allowing any scores; stale rows, unknown IDs and duplicates fail.
-        let fts_sql: Option<String> = db
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='chunks_fts'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| "FTS schema unavailable")?;
-        let normalized = fts_sql
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_ascii_lowercase();
-        if !matches!(
-            normalized.as_str(),
-            "createvirtualtablechunks_ftsusingfts5(chunk_idunindexed,title,text)"
-                | "createvirtualtableifnotexistschunks_ftsusingfts5(chunk_idunindexed,title,text)"
-        ) {
-            return Err("canonical FTS5 schema unavailable");
-        }
-        let clean: i64 = db.query_row(&format!(
-            "SELECT NOT EXISTS(SELECT 1 FROM chunks WHERE NOT ({VISIBLE})) AND (SELECT COUNT(*) FROM chunks)=(SELECT COUNT(*) FROM chunks_fts) AND NOT EXISTS(SELECT 1 FROM chunks_fts f LEFT JOIN chunks c ON c.chunk_id=f.chunk_id COLLATE BINARY WHERE c.chunk_id IS NULL OR f.title IS NOT c.title COLLATE BINARY OR f.text IS NOT c.text COLLATE BINARY) AND NOT EXISTS(SELECT 1 FROM chunks_fts GROUP BY chunk_id HAVING COUNT(*)<>1)"
-        ), [], |r|r.get(0)).map_err(|_|"FTS admission failed or exceeded query budget")?;
-        if clean != 1 {
-            return Err(
-                "FTS snapshot contains excluded, malformed, missing, stale or duplicate entries",
-            );
-        }
+        let db = self.admitted_fts()?;
         if pattern.is_empty() {
             return Ok(json!([]));
         }
@@ -548,11 +564,23 @@ fn grouped_counts(db: &Connection, sql: &str) -> Fallible<BTreeMap<String, u64>>
     Ok(map)
 }
 
-fn meta(db: &Connection, key: &str) -> Fallible<Option<String>> {
+pub(crate) fn meta(db: &Connection, key: &str) -> Fallible<Option<String>> {
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key=?1 COLLATE BINARY",
+            [key],
+            |r| r.get(0),
+        )
+        .map_err(|_| "index metadata unavailable")?;
+    if count > 1 {
+        return Err("duplicate index metadata");
+    }
     let value: Option<String> = db
-        .query_row("SELECT value FROM meta WHERE key=?1 LIMIT 1", [key], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT value FROM meta WHERE key=?1 COLLATE BINARY LIMIT 1",
+            [key],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(|_| "index metadata unavailable or invalid")?;
     if value.as_ref().is_some_and(|v| v.len() > MAX_META) {
@@ -608,4 +636,57 @@ fn stats(db: &Connection, corpus: &Corpus) -> Fallible<Value> {
               "by_kind":kinds,"by_project":projects,"last_indexed":last_indexed,
               "source_shas":source_shas}),
     )
+}
+
+fn validate_search(args: &LexicalArgs) -> Fallible<()> {
+    if !(1..=32).contains(&args.top_k)
+        || args
+            .kind
+            .as_ref()
+            .is_some_and(|k| !matches!(k.as_str(), "docs" | "code" | "protocol" | "patch" | "text"))
+        || args
+            .project
+            .as_ref()
+            .is_some_and(|p| !config::valid_name(p))
+        || args.lang.as_ref().is_some_and(|p| !config::valid_name(p))
+    {
+        return Err("invalid search filters or result limit");
+    }
+    Ok(())
+}
+
+fn verify_fts(db: &Connection) -> Fallible<()> {
+    // FTS5 virtual-table reads are genuine SQLite BM25. Require the
+    // public schema and one exact FTS entry per visible chunk before
+    // allowing any scores; stale rows, unknown IDs and duplicates fail.
+    let fts_sql: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='chunks_fts'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| "FTS schema unavailable")?;
+    let normalized = fts_sql
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if !matches!(
+        normalized.as_str(),
+        "createvirtualtablechunks_ftsusingfts5(chunk_idunindexed,title,text)"
+            | "createvirtualtableifnotexistschunks_ftsusingfts5(chunk_idunindexed,title,text)"
+    ) {
+        return Err("canonical FTS5 schema unavailable");
+    }
+    let clean: i64 = db.query_row(&format!(
+            "SELECT NOT EXISTS(SELECT 1 FROM chunks WHERE NOT ({VISIBLE})) AND (SELECT COUNT(*) FROM chunks)=(SELECT COUNT(*) FROM chunks_fts) AND NOT EXISTS(SELECT 1 FROM chunks_fts f LEFT JOIN chunks c ON c.chunk_id=f.chunk_id COLLATE BINARY WHERE c.chunk_id IS NULL OR f.title IS NOT c.title COLLATE BINARY OR f.text IS NOT c.text COLLATE BINARY) AND NOT EXISTS(SELECT 1 FROM chunks_fts GROUP BY chunk_id HAVING COUNT(*)<>1)"
+        ), [], |r|r.get(0)).map_err(|_|"FTS admission failed or exceeded query budget")?;
+    if clean != 1 {
+        return Err(
+            "FTS snapshot contains excluded, malformed, missing, stale or duplicate entries",
+        );
+    }
+    Ok(())
 }

@@ -1,4 +1,5 @@
 mod config;
+mod hybrid;
 mod store;
 
 use config::{Command, Corpus, Fallible, Settings};
@@ -80,6 +81,15 @@ fn tools() -> Value {
            "required":["ref"],"additionalProperties":false},
          "annotations":{"readOnlyHint":true}},
         {"name":"search_lexical","description":"Lexical-only SQLite FTS5 BM25 (lower is better). Requires a fully authorized, consistent sealed FTS snapshot. No vector, semantic or hybrid retrieval.",
+         "inputSchema":{"type":"object","properties":{
+           "query":{"type":"string","maxLength":4096},
+           "kind":{"anyOf":[{"enum":["docs","code","protocol","patch","text"]},{"type":"null"}]},
+           "project":{"anyOf":[{"type":"string"},{"type":"null"}]},
+           "lang":{"anyOf":[{"type":"string"},{"type":"null"}]},
+           "top_k":{"type":"integer","minimum":1,"maximum":32,"default":8}},
+           "required":["query"],"additionalProperties":false},
+         "annotations":{"readOnlyHint":true}},
+        {"name":"search","description":"Hybrid lexical + deterministic hashing-vector RRF, only for explicitly admitted hashing snapshots. BGE/fastembed and legacy unproven embeddings are refused.",
          "inputSchema":{"type":"object","properties":{
            "query":{"type":"string","maxLength":4096},
            "kind":{"anyOf":[{"enum":["docs","code","protocol","patch","text"]},{"type":"null"}]},
@@ -237,6 +247,10 @@ impl Server {
                             error(id, -32602, "Invalid list_projects arguments")
                         }
                     }
+                    Some("search") => match serde_json::from_value::<LexicalArgs>(args) {
+                        Ok(args) => tool_result(id, self.store.search_hybrid(&self.settings, args)),
+                        Err(_) => error(id, -32602, "Invalid search arguments"),
+                    },
                     Some("search_lexical") => match serde_json::from_value::<LexicalArgs>(args) {
                         Ok(args) => tool_result(id, self.store.search_lexical(args)),
                         Err(_) => error(id, -32602, "Invalid search_lexical arguments"),

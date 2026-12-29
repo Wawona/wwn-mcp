@@ -65,7 +65,8 @@ successful corpus.
 | `resources/list`, `resources/read` | Real `wwn://status` JSON text; no subscriptions or changes advertised |
 | `resources/templates/list` | Empty because there are no resource templates |
 | `search_lexical` (candidate-only diagnostic) | Real SQLite FTS5 BM25, exact public Python ASCII tokenization; filters before limit; deterministic chunk-ID tie break; only fully authorized consistent snapshots |
-| `search`, `search_docs`, `search_code`, `find_symbol`, `get_architecture` | **Missing:** hybrid lexical/vector retrieval, RRF, ranking and filters |
+| `search` | Hybrid FTS5 + exact Python hashing fallback + cosine/RRF/path boosts/filters; explicitly proven hashing snapshots only; not BGE/fastembed |
+| `search_docs`, `search_code`, `find_symbol`, `get_architecture` | **Missing:** convenience/routing APIs; same hybrid core remains to be wired and verified |
 | `list_protocols`, `get_protocol` | **Missing:** protocol query and typed result parity |
 | `list_patches`, `get_patch`, `wwn://patches` | **Missing:** actual patch inventory |
 | `list_repos`, `where_to_edit`, `get_capability` | **Missing:** contribution routing/capability contracts |
@@ -116,7 +117,7 @@ and inherited override rejection. Parsing the public manifest does not read
 the source roots. No live/private index, model cache, agent configuration,
 or corpus downloads are used.
 
-The lexical diagnostic never advertises hybrid retrieval. Its BM25 corpus-wide
+The lexical diagnostic does not itself perform hybrid retrieval. Its BM25 corpus-wide
 statistics could leak excluded rows; therefore the candidate refuses mixed,
 malformed, stale, missing or duplicate FTS entries, rather than filtering only
 after scoring. It checks exact canonical FTS5 schema, one FTS entry per chunk
@@ -128,8 +129,50 @@ Python against synthetic fixtures (not a runtime dependency):
 python3 rust/tests/lexical_oracle.py rust/target/release/wwn-mcp-rust
 ```
 
-Next: implement pinned compatible embedding metadata and vector/RRF before
-advertising hybrid search, with actual public golden fixture comparison;
-transactional indexing and backup/refusal tests remain open.
+### Admitted hashing-only hybrid search
+
+The public Python index used native-endian float32 blobs and only recorded
+`embed_backend`, so that metadata alone cannot distinguish a clean hashing
+snapshot from a mixed fastembed/hashing corpus. The Rust candidate refuses
+legacy, unknown, BGE/fastembed and mixed snapshots. A qualifying sealed index
+must carry **all** these exact metadata keys:
+
+| Key | Required value |
+|---|---|
+| `embed_backend` | `hashing` |
+| `embed_model` | matches explicitly configured model metadata (default BAAI/bge-small-en-v1.5; does NOT load BGE) |
+| `embed_dim` | decimal configured dimension |
+| `embed_version` | `python-md5-ascii-lower-l2-v1` |
+| `embed_format` | `f32-le` |
+
+Do not edit legacy metadata to falsely admit it. Admission verifies **every**
+stored finite f32 vector against a re-embedding of its indexed text using the
+public hashing algorithm (RustCrypto MD5 is pinned; feature hashing only,
+not security). Collisions are inherent in this fallback; proof establishes
+algorithmic vector compatibility, not cryptographic provenance. No untrusted
+SQLite extension or model is loaded. The FTS schema and row consistency must
+also qualify. Successful FTS/hashing admission is cached only for the same
+sealed snapshot identity, rechecked at each operation; mutation or replacement
+refuses subsequent queries. No claim of TOCTOU safety against a live writer.
+
+`search` uses the Python brute-force cosine ranking, pool=max(top_k*6,40),
+RRF k=60, curated path boosts, post-pool filters and stable rowid tie order,
+with Python-compatible citation/snippet formatting and top_k bounded to 32.
+The hash query is deterministic but not semantic BGE similarity. Hybrid
+admission/vector scanning is bounded at 4 million dimension components,
+16 MiB indexed text during admission, and per-operation query/wall limits.
+The result pool is bounded; warm queries do not redo all embedding proofs.
+Resource status reports hashing support only after successful admission.
+
+Optional public Python oracle (uses exact Store.search and _fmt with the
+original hashing implementation and no model/extension load):
+```sh
+python3 rust/tests/hybrid_oracle.py rust/target/release/wwn-mcp-rust
+```
+Synthetic only: 521 chunks/dim384, 16 exact result comparisons and real elapsed
+cold/warm subprocess times; not a production benchmark.
+
+Next: actual BGE-compatible retrieval and metadata migration/indexing are
+still missing; transactional indexing and backup/refusal tests remain open.
 Port the remaining catalog/routing/protocol/patch APIs and verify host
 handshakes and platform parity before changing any launcher.

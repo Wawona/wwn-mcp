@@ -70,8 +70,10 @@ enabled = false
         self.run_raw(lines.as_bytes()).1
     }
     fn run_raw(&self, bytes: &[u8]) -> (Output, Vec<Value>) {
-        let mut child = self
-            .process()
+        self.run_with(bytes, self.process())
+    }
+    fn run_with(&self, bytes: &[u8], mut command: Command) -> (Output, Vec<Value>) {
+        let mut child = command
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -172,7 +174,10 @@ fn public_host_handshake_and_actual_read_only_tools() {
     assert_eq!(frame(&frames, 2)["result"], json!({}));
     let tools = frame(&frames, 3)["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_projects", "read_document", "search_lexical"]);
+    assert_eq!(
+        names,
+        ["list_projects", "read_document", "search_lexical", "search"]
+    );
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["ref"]));
     assert_eq!(
         frame(&frames, 4)["result"]["resources"][0]["uri"],
@@ -183,7 +188,7 @@ fn public_host_handshake_and_actual_read_only_tools() {
     assert_eq!(status["chunks"], 1);
     assert_eq!(status["by_project"], json!({"wawona":1}));
     assert_eq!(status["read_only"], true);
-    assert_eq!(status["embed_backend"], "not-implemented");
+    assert_eq!(status["embed_backend"], "not-admitted");
     assert_eq!(status["last_indexed"], Value::Null);
     assert_eq!(
         tool_json(&frames, 6),
@@ -195,7 +200,7 @@ fn public_host_handshake_and_actual_read_only_tools() {
         tool_json(&frames, 8),
         json!({"path":"guide.md","source":"fixture","lines":[2,3],"text":"beta\ngamma"})
     );
-    assert_eq!(frame(&frames, 9)["error"]["code"], -32602);
+    tool_error(&frames, 9);
     assert_eq!(frame(&frames, 10)["error"]["code"], -32002);
     assert_eq!(frame(&frames, 11)["result"]["resourceTemplates"], json!([]));
     assert_eq!(fs::read(f.path("index.sqlite")).unwrap(), before);
@@ -804,7 +809,7 @@ fn lexical_bm25_matches_sqlite_filtered_and_literal() {
     // Python tokenization splits café to "caf", not unicode prefix matching.
     assert_eq!(tool_json(&frames, 6), json!([]));
     tool_error(&frames, 7);
-    assert_eq!(frame(&frames, 8)["error"]["code"], -32602);
+    tool_error(&frames, 8);
 }
 
 #[test]
@@ -868,4 +873,293 @@ fn lexical_mixed_or_stale_fts_cannot_leak_bm25_statistics() {
             if fault == "oversize" { 3 } else { 4 }
         );
     }
+}
+
+fn hashing_fixture(f: &Fixture) -> Connection {
+    let db = f.db();
+    for (key, value) in [
+        ("embed_backend", "hashing"),
+        ("embed_model", "BAAI/bge-small-en-v1.5"),
+        ("embed_dim", "8"),
+        ("embed_version", "python-md5-ascii-lower-l2-v1"),
+        ("embed_format", "f32-le"),
+    ] {
+        db.execute("INSERT INTO meta VALUES(?1,?2)", params![key, value])
+            .unwrap();
+    }
+    // Independent Python hashlib MD5 bucket/sign at dim=8:
+    // alpha => +1 idx 1, beta => -1 idx 2, code => +1 idx 3.
+    for (id, path, kind, lang, title, body, vector) in [
+        (
+            "one",
+            "knowledge/one.md",
+            "docs",
+            "markdown",
+            "Alpha",
+            "alpha",
+            [0., 1., 0., 0., 0., 0., 0., 0.],
+        ),
+        (
+            "two",
+            "two.rs",
+            "code",
+            "rust",
+            "Beta",
+            "beta",
+            [0., 0., -1., 0., 0., 0., 0., 0.],
+        ),
+        (
+            "three",
+            "three.rs",
+            "code",
+            "rust",
+            "Alpha Code",
+            "alpha code",
+            [0., 0.70710677, 0., 0.70710677, 0., 0., 0., 0.],
+        ),
+        (
+            "zero", "zero.md", "docs", "markdown", "Zero", "東京", [0.; 8],
+        ),
+    ] {
+        Fixture::add_document(&db, id, "fixture", path, body);
+        let bytes: Vec<u8> = vector.iter().flat_map(|v: &f32| v.to_le_bytes()).collect();
+        db.execute("UPDATE chunks SET kind=?1,lang=?2,title=?3,embedding=?4,license='MIT',tags='{}' WHERE chunk_id=?5",params![kind,lang,title,bytes,id]).unwrap();
+        db.execute(
+            "INSERT INTO chunks_fts VALUES(?1,?2,?3)",
+            params![id, title, body],
+        )
+        .unwrap();
+    }
+    db
+}
+
+fn run_hashing(f: &Fixture, args: &[Value], dim: &str) -> Vec<Value> {
+    let mut all = vec![init("2025-11-25"), initialized()];
+    all.extend_from_slice(args);
+    let text = all
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let mut cmd = f.process();
+    cmd.env("WWN_MCP_EMBED_DIM", dim);
+    f.run_with(text.as_bytes(), cmd).1
+}
+
+#[test]
+fn admitted_hashing_hybrid_real_rrf_citations_filters_and_cache() {
+    let f = Fixture::new();
+    drop(hashing_fixture(&f));
+    let frames = run_hashing(
+        &f,
+        &[
+            status(2),
+            tool(3, "search", json!({"query":"alpha","top_k":2})),
+            tool(
+                4,
+                "search",
+                json!({"query":"alpha","kind":"code","lang":"rust","top_k":2}),
+            ),
+            tool(5, "search", json!({"query":"alpha","top_k":2})),
+            tool(6, "search", json!({"query":"", "top_k":4})),
+            status(7),
+        ],
+        "8",
+    );
+    assert_eq!(status_json(&frames, 2)["hybrid_search_supported"], false);
+    let results = tool_json(&frames, 3);
+    assert_eq!(results[0]["path"], "knowledge/one.md");
+    assert_eq!(results[0]["score"], 0.1828);
+    assert_eq!(
+        results[0]["citation"],
+        "wawona/docs knowledge/one.md:1-3 (https://example.invalid/public-fixture)"
+    );
+    assert_eq!(tool_json(&frames, 4)[0]["path"], "three.rs");
+    assert_eq!(results, tool_json(&frames, 5));
+    assert_eq!(tool_json(&frames, 6).as_array().unwrap().len(), 4);
+    assert_eq!(status_json(&frames, 7)["hybrid_search_supported"], true);
+    assert_eq!(status_json(&frames, 7)["embed_backend"], "hashing");
+}
+
+#[test]
+fn hybrid_refuses_legacy_wrong_metadata_mixed_and_malformed_vectors() {
+    for fault in [
+        "legacy",
+        "fastembed",
+        "model",
+        "dim",
+        "version",
+        "format",
+        "short",
+        "nan",
+        "infinite",
+        "mixed",
+        "stale",
+        "duplicate-meta",
+        "hidden",
+        "bad-tags",
+    ] {
+        let f = Fixture::new();
+        let db = hashing_fixture(&f);
+        match fault {
+            "legacy" => {
+                db.execute("DELETE FROM meta WHERE key='embed_version'", [])
+                    .unwrap();
+            }
+            "fastembed" => {
+                db.execute(
+                    "UPDATE meta SET value='fastembed' WHERE key='embed_backend'",
+                    [],
+                )
+                .unwrap();
+            }
+            "model" => {
+                db.execute(
+                    "UPDATE meta SET value='other-model' WHERE key='embed_model'",
+                    [],
+                )
+                .unwrap();
+            }
+            "dim" => {
+                db.execute("UPDATE meta SET value='9' WHERE key='embed_dim'", [])
+                    .unwrap();
+            }
+            "version" => {
+                db.execute(
+                    "UPDATE meta SET value='unknown' WHERE key='embed_version'",
+                    [],
+                )
+                .unwrap();
+            }
+            "format" => {
+                db.execute(
+                    "UPDATE meta SET value='f32-be' WHERE key='embed_format'",
+                    [],
+                )
+                .unwrap();
+            }
+            "short" => {
+                db.execute(
+                    "UPDATE chunks SET embedding=zeroblob(4) WHERE chunk_id='two'",
+                    [],
+                )
+                .unwrap();
+            }
+            "nan" | "infinite" => {
+                let v = if fault == "nan" {
+                    f32::NAN
+                } else {
+                    f32::INFINITY
+                };
+                let mut blob = vec![0u8; 32];
+                blob[0..4].copy_from_slice(&v.to_le_bytes());
+                db.execute(
+                    "UPDATE chunks SET embedding=?1 WHERE chunk_id='two'",
+                    [blob],
+                )
+                .unwrap();
+            }
+            "mixed" => {
+                db.execute(
+                    "UPDATE chunks SET embedding=zeroblob(32) WHERE chunk_id='two'",
+                    [],
+                )
+                .unwrap();
+            }
+            "stale" => {
+                db.execute("UPDATE chunks SET text='alpha' WHERE chunk_id='two'", [])
+                    .unwrap();
+                db.execute(
+                    "UPDATE chunks_fts SET text='alpha' WHERE chunk_id='two'",
+                    [],
+                )
+                .unwrap();
+            }
+            "duplicate-meta" => {
+                db.execute_batch("ALTER TABLE meta RENAME TO prior_meta; CREATE TABLE meta AS SELECT * FROM prior_meta; INSERT INTO meta VALUES('embed_backend','hashing');").unwrap();
+            }
+            "bad-tags" => {
+                db.execute("UPDATE chunks SET tags='[]' WHERE chunk_id='two'", [])
+                    .unwrap();
+            }
+            "hidden" => {
+                Fixture::add_document(&db, "hidden", "disabled", "private.txt", "HIDDEN-FIXTURE");
+                db.execute(
+                    "INSERT INTO chunks_fts VALUES('hidden','private.txt','HIDDEN-FIXTURE')",
+                    [],
+                )
+                .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        drop(db);
+        let frames = run_hashing(
+            &f,
+            &[tool(2, "search", json!({"query":"alpha"})), status(3)],
+            "8",
+        );
+        tool_error(&frames, 2);
+        assert_eq!(
+            status_json(&frames, 3)["hybrid_search_supported"],
+            false,
+            "fault={fault}"
+        );
+        assert!(!frames[1].to_string().contains("HIDDEN-FIXTURE"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cached_fts_and_hashing_admission_reject_replaced_snapshot() {
+    use std::io::{BufRead, BufReader};
+    let f = Fixture::new();
+    drop(hashing_fixture(&f));
+    let mut child = f
+        .process()
+        .env("WWN_MCP_EMBED_DIM", "8")
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    fn call(input: &mut impl Write, output: &mut impl BufRead, value: Value) -> Value {
+        writeln!(input, "{value}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        assert!(output.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str(&line).unwrap()
+    }
+    call(&mut input, &mut output, init("2025-11-25"));
+    writeln!(input, "{}", initialized()).unwrap();
+    let first = call(
+        &mut input,
+        &mut output,
+        tool(2, "search", json!({"query":"alpha"})),
+    );
+    assert_eq!(first["result"]["isError"], false);
+    let warm = call(
+        &mut input,
+        &mut output,
+        tool(3, "search", json!({"query":"alpha"})),
+    );
+    assert_eq!(first["result"], warm["result"]);
+    fs::rename(f.path("index.sqlite"), f.path("old.sqlite")).unwrap();
+    fs::copy(f.path("old.sqlite"), f.path("index.sqlite")).unwrap();
+    for (id, name) in [(4, "search"), (5, "search_lexical")] {
+        let result = call(
+            &mut input,
+            &mut output,
+            tool(id, name, json!({"query":"alpha"})),
+        );
+        assert_eq!(result["result"]["isError"], true);
+    }
+    let bad = call(&mut input, &mut output, status(6));
+    let status = status_json(&[bad], 6);
+    assert_eq!(status["state"], "invalid");
+    assert_eq!(status["hybrid_search_supported"], false);
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
