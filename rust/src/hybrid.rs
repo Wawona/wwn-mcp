@@ -9,14 +9,26 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-pub(crate) const MAX_DIM_WORK: usize = 4_000_000;
+// Bound actual streamed vector bytes, not resident allocation; no
+// whole-vector cache. The independent row/text/wall limits still apply.
+pub(crate) const MAX_VECTOR_SCAN_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_VECTOR_ROWS: usize = 65_536;
+pub(crate) fn within_vector_budget(rows: usize, dim: usize) -> bool {
+    rows <= MAX_VECTOR_ROWS && rows.saturating_mul(dim).saturating_mul(4) <= MAX_VECTOR_SCAN_BYTES
+}
 pub(crate) const MAX_TEXT_WORK: usize = 16 * 1024 * 1024;
 pub(crate) const VERSION: &str = "python-md5-ascii-lower-l2-v1";
 pub(crate) const FORMAT: &str = "f32-le";
 
 pub(crate) fn hash_embed(text: &str, dim: usize) -> Vec<f64> {
+    let mut vector = vec![0.0; dim];
+    hash_embed_into(text, &mut vector);
+    vector
+}
+pub(crate) fn hash_embed_into(text: &str, vector: &mut [f64]) {
+    vector.fill(0.0);
+    let dim = vector.len();
     let lower = text.to_lowercase();
-    let mut vector = vec![0.0f64; dim];
     for token in lower
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|s| !s.is_empty())
@@ -26,27 +38,26 @@ pub(crate) fn hash_embed(text: &str, dim: usize) -> Vec<f64> {
     }
     let norm = vector.iter().map(|v| v * v).sum::<f64>().sqrt();
     if norm != 0.0 {
-        for n in &mut vector {
+        for n in vector {
             *n /= norm;
         }
     }
-    vector
 }
 
-fn vector_values(blob: &[u8], dim: usize) -> Fallible<Vec<f64>> {
-    if blob.len() != dim * 4 {
+fn verify_vector(blob: &[u8], expected: &[f64]) -> Fallible<()> {
+    if blob.len() != expected.len() * 4 {
         return Err("hash embedding dimension or blob format mismatch");
     }
-    blob.chunks_exact(4)
-        .map(|bytes| {
-            let v = f32::from_le_bytes(bytes.try_into().expect("bounded four-byte chunk"));
-            if v.is_finite() {
-                Ok(f64::from(v))
-            } else {
-                Err("nonfinite embedding rejected")
-            }
-        })
-        .collect()
+    for (bytes, expected) in blob.chunks_exact(4).zip(expected) {
+        let actual = f32::from_le_bytes(bytes.try_into().expect("bounded four-byte chunk"));
+        if !actual.is_finite() {
+            return Err("nonfinite embedding rejected");
+        }
+        if actual != *expected as f32 {
+            return Err("stored embedding does not reproduce indexed hashing text");
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn check_metadata(db: &Connection, settings: &Settings) -> Fallible<()> {
@@ -76,6 +87,7 @@ pub fn admit_hashing(db: &Connection, settings: &Settings) -> Fallible<()> {
     check_metadata(db, settings)?;
     let start = Instant::now();
     let mut work = 0usize;
+    let mut expected = vec![0.0; settings.dim];
     let mut text_work = 0usize;
     let mut stmt = db
         .prepare("SELECT text,embedding,license,tags FROM chunks ORDER BY rowid")
@@ -85,28 +97,29 @@ pub fn admit_hashing(db: &Connection, settings: &Settings) -> Fallible<()> {
         .next()
         .map_err(|_| "embedding admission query failed or exceeded budget")?
     {
-        let text: String = row.get(0).map_err(|_| "invalid indexed embedding text")?;
-        let blob: Vec<u8> = row.get(1).map_err(|_| "missing or malformed embedding")?;
+        let text = row
+            .get_ref(0)
+            .map_err(|_| "invalid indexed embedding text")?
+            .as_str()
+            .map_err(|_| "invalid indexed embedding text")?;
+        let blob = row
+            .get_ref(1)
+            .map_err(|_| "missing or malformed embedding")?
+            .as_blob()
+            .map_err(|_| "missing or malformed embedding")?;
         let license: Option<String> = row.get(2).map_err(|_| "malformed result license")?;
         let tags: Option<String> = row.get(3).map_err(|_| "malformed result tags")?;
         parse_tags(tags.as_deref(), license.as_deref())?;
-        work = work.saturating_add(settings.dim);
+        work = work.saturating_add(1);
         text_work = text_work.saturating_add(text.len());
-        if work > MAX_DIM_WORK
+        if !within_vector_budget(work, settings.dim)
             || text_work > MAX_TEXT_WORK
             || start.elapsed() > Duration::from_secs(2)
         {
             return Err("hash embedding admission exceeds work budget");
         }
-        let stored = vector_values(&blob, settings.dim)?;
-        let expected = hash_embed(&text, settings.dim);
-        if stored
-            .iter()
-            .zip(expected.iter())
-            .any(|(a, b)| *a != f64::from(*b as f32))
-        {
-            return Err("stored embedding does not reproduce indexed hashing text");
-        }
+        hash_embed_into(text, &mut expected);
+        verify_vector(blob, &expected)?;
     }
     Ok(())
 }
@@ -182,17 +195,25 @@ fn rank(
         .map_err(|_| "hybrid vector query exceeded budget")?
     {
         ordinal += 1;
-        if ordinal.saturating_mul(settings.dim as u64) > MAX_DIM_WORK as u64
+        if !within_vector_budget(ordinal as usize, settings.dim)
             || started.elapsed() > Duration::from_secs(2)
         {
             return Err("hybrid vector query exceeds work budget");
         }
-        let id: String = row.get(0).map_err(|_| "invalid vector identifier")?;
-        let blob: Vec<u8> = row.get(1).map_err(|_| "invalid stored embedding")?;
-        let score = -cosine_blob(&query, query_norm, &blob)?;
+        let id = row
+            .get_ref(0)
+            .map_err(|_| "invalid vector identifier")?
+            .as_str()
+            .map_err(|_| "invalid vector identifier")?;
+        let blob = row
+            .get_ref(1)
+            .map_err(|_| "invalid stored embedding")?
+            .as_blob()
+            .map_err(|_| "invalid stored embedding")?;
+        let score = -cosine_blob(&query, query_norm, blob)?;
         let at = vec_rank.partition_point(|(_, s, o)| *s < score || (*s == score && *o < ordinal));
         if at < pool {
-            vec_rank.insert(at, (id, score, ordinal));
+            vec_rank.insert(at, (id.to_owned(), score, ordinal));
             if vec_rank.len() > pool {
                 vec_rank.pop();
             }
@@ -308,4 +329,20 @@ pub fn architecture(
         .take(limit)
         .map(|r| r.0)
         .collect::<Vec<_>>()))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    #[test]
+    fn vector_budget_bounds_rows_and_actual_scan_bytes() {
+        assert!(within_vector_budget(30_240, 384));
+        assert!(within_vector_budget(MAX_VECTOR_SCAN_BYTES / (384 * 4), 384));
+        assert!(!within_vector_budget(
+            MAX_VECTOR_SCAN_BYTES / (384 * 4) + 1,
+            384
+        ));
+        assert!(!within_vector_budget(MAX_VECTOR_ROWS + 1, 1));
+        assert!(!within_vector_budget(usize::MAX, 4096));
+    }
 }

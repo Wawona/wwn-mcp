@@ -164,25 +164,22 @@ fn install_visibility(db: &Connection, corpus: &Corpus) -> Fallible<()> {
             | FunctionFlags::SQLITE_DIRECTONLY,
         move |ctx| {
             let valid = (|| {
-                let id = ctx.get::<String>(0).ok()?;
-                let source = ctx.get::<String>(1).ok()?;
-                let project = ctx.get::<String>(2).ok()?;
-                let path = ctx.get::<String>(3).ok()?;
-                let kind = ctx.get::<String>(4).ok()?;
+                let id = ctx.get_raw(0).as_str().ok()?;
+                let source = ctx.get_raw(1).as_str().ok()?;
+                let project = ctx.get_raw(2).as_str().ok()?;
+                let path = ctx.get_raw(3).as_str().ok()?;
+                let kind = ctx.get_raw(4).as_str().ok()?;
                 let start = ctx.get::<u32>(5).ok()?;
                 let end = ctx.get::<u32>(6).ok()?;
-                let url = ctx.get::<Option<String>>(7).ok()?;
-                let text = ctx.get::<String>(8).ok()?;
-                let title = ctx.get::<String>(9).ok()?;
-                let lang = ctx.get::<Option<String>>(10).ok()?;
+                let url = ctx.get_raw(7).as_str_or_null().ok()?;
+                let text = ctx.get_raw(8).as_str().ok()?;
+                let title = ctx.get_raw(9).as_str().ok()?;
+                let lang = ctx.get_raw(10).as_str_or_null().ok()?;
                 Some(
-                    config::valid_name(&id)
-                        && allowed.get(&source) == Some(&project)
-                        && config::safe_relative(&path)
-                        && matches!(
-                            kind.as_str(),
-                            "docs" | "code" | "protocol" | "patch" | "text"
-                        )
+                    config::valid_name(id)
+                        && allowed.get(source).map(String::as_str) == Some(project)
+                        && config::safe_relative(path)
+                        && matches!(kind, "docs" | "code" | "protocol" | "patch" | "text")
                         && start > 0
                         && end >= start
                         && url.as_ref().is_none_or(|u| u.len() <= 2048)
@@ -638,23 +635,47 @@ pub(crate) fn meta(db: &Connection, key: &str) -> Fallible<Option<String>> {
 }
 
 fn stats(db: &Connection, corpus: &Corpus) -> Fallible<Value> {
-    let chunks: i64 = db
-        .query_row(
-            &format!("SELECT COUNT(*) FROM chunks WHERE {VISIBLE}"),
-            [],
-            |r| r.get(0),
+    // One pass over admitted rows, not four. Source/project/kind
+    // counts are derived from the same bounded typed visibility predicate.
+    let mut stmt=db.prepare(&format!("SELECT source,project,kind,COUNT(*) FROM chunks WHERE {VISIBLE} GROUP BY source COLLATE BINARY,project COLLATE BINARY,kind COLLATE BINARY"))
+        .map_err(|_|"index statistics unavailable")?;
+    let mut rows = stmt.query([]).map_err(|_| "index statistics unavailable")?;
+    let mut chunks = 0u64;
+    let mut kinds = BTreeMap::<String, u64>::new();
+    let mut projects = BTreeMap::<String, u64>::new();
+    let mut sources = BTreeMap::<String, u64>::new();
+    let mut groups = 0usize;
+    while let Some(row) = rows
+        .next()
+        .map_err(|_| "index statistics exceeded query budget")?
+    {
+        groups += 1;
+        if groups > MAX_GROUPS * 5 {
+            return Err("index statistics exceed group limits");
+        }
+        let source: String = row.get(0).map_err(|_| "invalid statistics source")?;
+        let project: String = row.get(1).map_err(|_| "invalid statistics project")?;
+        let kind: String = row.get(2).map_err(|_| "invalid statistics kind")?;
+        let count = u64::try_from(
+            row.get::<_, i64>(3)
+                .map_err(|_| "invalid statistics count")?,
         )
-        .map_err(|_| "index statistics unavailable or query budget exceeded")?;
-    let chunks = u64::try_from(chunks).map_err(|_| "invalid statistics count")?;
-    let kinds = grouped_counts(
-        db,
-        &format!("SELECT kind,COUNT(*) FROM chunks WHERE {VISIBLE} GROUP BY kind COLLATE BINARY ORDER BY kind COLLATE BINARY LIMIT 257"),
-    )?;
-    let projects = grouped_counts(
-        db,
-        &format!("SELECT project,COUNT(*) FROM chunks WHERE {VISIBLE} GROUP BY project COLLATE BINARY ORDER BY project COLLATE BINARY LIMIT 257"),
-    )?;
-    let sources = grouped_counts(db, &format!("SELECT source,COUNT(*) FROM chunks WHERE {VISIBLE} GROUP BY source COLLATE BINARY ORDER BY source COLLATE BINARY LIMIT 257"))?;
+        .map_err(|_| "invalid statistics count")?;
+        chunks = chunks
+            .checked_add(count)
+            .ok_or("invalid statistics count")?;
+        for (map, key) in [
+            (&mut sources, source),
+            (&mut projects, project),
+            (&mut kinds, kind),
+        ] {
+            let total = map.entry(key).or_default();
+            *total = total.checked_add(count).ok_or("invalid statistics count")?;
+            if map.len() > MAX_GROUPS {
+                return Err("index statistics exceed limits");
+            }
+        }
+    }
     let source_shas: Value = match meta(db, "source_shas")? {
         None => json!({}),
         Some(v) => serde_json::from_str(&v).map_err(|_| "invalid source provenance metadata")?,

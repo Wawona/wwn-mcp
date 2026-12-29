@@ -161,13 +161,18 @@ refuses subsequent queries. No claim of TOCTOU safety against a live writer.
 RRF k=60, curated path boosts, post-pool filters and stable rowid tie order,
 with Python-compatible citation/snippet formatting and top_k bounded to 32.
 The hash query is deterministic but not semantic BGE similarity. Hybrid
-admission/vector scanning is bounded at 4 million dimension components,
-16 MiB indexed text during admission, and per-operation query/wall limits.
-At dim384, the component budget allows at most 10,416 chunks before another
-limit may block admission. A larger real index (e.g. 30,000 chunks) is
-explicitly **not qualified** by this candidate; the request fails instead of
-returning truncated or falsely complete results. Future vector indexing and
-budget design must qualify the full production corpus.
+admission/vector scanning is bounded by **64 MiB streamed f32 vector bytes**
+and 65,536 rows, plus 16 MiB indexed text during admission and unchanged
+per-operation 2-second/SQLite instruction limits. At dim384, the byte budget
+permits at most 43,690 rows before another bound may block admission.
+Every vector is borrowed from the active SQLite row, compared against a reused
+embedding buffer, then released; no whole-vector cache or truncated rankings.
+Warm queries scan the certified vector corpus once, not repeat FTS/hash
+admission, and status aggregates all authorized counts in one visibility pass.
+This replaces the former arbitrary 4-million-component refusal with a measured
+streamed-byte capacity bound. Actual 30,240-row synthetic corpus verified below;
+the full real production corpus, including larger/mixed texts and BGE, remains
+unqualified.
 The result pool is bounded; warm queries do not redo all embedding proofs.
 Resource status reports hashing support only after successful admission.
 
@@ -343,13 +348,17 @@ extensions, Git worktrees or arbitrary repository config are admitted.
 
 No checkout, external command from the source, hooks, Git config includes,
 credential helper, replacement refs, lazy fetch or network protocol is used.
-The only reader executable is fixed `/usr/bin/git cat-file`, launched with
+The reader is one fixed `/usr/bin/git cat-file --batch` child per source, launched with
 a clean constrained environment, stderr suppressed, a private disposable bare
 Git context, and the separately checked local object directory. Admission
 rejects links, inappropriate ownership/writability, unsupported object layouts
 and nonempty objects/info extensions (including alternates); loose and
-pack/idx mirrors are tested. The CLI reads each object type and size and
-independently recomputes its actual Git SHA-1 ID from the object bytes.
+pack/idx mirrors are tested. Each sequential request is exactly a validated 40-hex object ID plus LF.
+Nonblocking bounded framing accepts only the matching ID/type/canonical size
+header, exact payload bytes and terminating LF, and independently recomputes
+the Git SHA-1 ID. Malformed framing, hash mismatch, EOF, timeout or interruption
+poisons and kills/reaps the child; drop closes stdin and reaps/kills it too.
+No unbounded pipelining or output transcript, and stderr is suppressed.
 Raw tree modes/names/IDs are parsed, duplicate entries rejected, and traversal
 resolves only the pinned commit tree, never mutable HEAD/ref names or a
 worktree. Symlinks/gitlinks/submodules and unsafe path components in selected
@@ -362,7 +371,7 @@ no other wildcard or exclude syntax is supported. Graph caps include 8,192
 object files/256 MiB object storage, 1 MiB each commit/tree, 8 MiB tree bytes,
 8,192 unique tree rows, 32,768 traversal steps, depth 16, 1,024 selected files
 and 64 KiB/blob. Commands and source admission have bounded output/time
-(3 seconds per command, 30 seconds and 4,096 commands per source). These are
+(3 seconds per object response, 30 seconds and 4,096 object requests per source). These are
 conservative candidate limits, not full real-world repository coverage.
 The operator must provide a sealed owner-controlled mirror; object ID
 verification avoids trusting mutable path names but is not cryptographic proof
@@ -387,3 +396,31 @@ updates, transactional patch generation and data migration/verified replacement
 are still missing.
 Port the remaining catalog/routing/protocol/patch APIs and verify host
 handshakes and platform parity before changing any launcher.
+
+### Bounded synthetic capacity benchmark (macOS release)
+
+Run the optional benchmark with the built release binary. It generates 30,240
+chunks from 378 explicit throwaway Markdown files (no live corpus), measures
+actual writer/server child peak RSS with OS time, performs actual first/warm/
+repeat queries and status, then compares two entire public Python brute-force
+searches on the same sealed snapshot after the Rust server exits.
+
+```sh
+python3 rust/tests/capacity_bench.py rust/target/release/wwn-mcp-rust
+```
+
+Measured on the user's M1 MacBook Air, same synthetic fixture:
+- Before: former 4M-dimension cap refused 30,240 rows, output remained absent.
+- New: 30,240-row index (dim384, 46,448,640 streamed vector bytes), 676.16 ms,
+  19,283,968 bytes peak RSS, 71,077,888-byte sealed DB.
+- Actual first query including admission 173.01 ms; eight warm calls median
+  33.74 ms and max 39.24 ms, status 34.18 ms, 16,252,928 bytes server peak RSS.
+  Repeated exact results and full Python brute-force oracle comparisons 2/2;
+  no whole-vector cache or repeated admission on warm requests.
+- Separate 120-file synthetic pinned Git fixture before/after batch child:
+  4.99 s to 0.24 s (same actual chunk/FTS/metadata rows), approximately 20.8x
+  wall-time improvement on this fixture, not a real remote benchmark.
+
+Figures are environment- and workload-specific, not production SLAs. The byte,
+row, text, SQL and wall limits still fail closed. Network fetch and real BGE
+admission remain separate gates.

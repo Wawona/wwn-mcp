@@ -246,6 +246,8 @@ mod owned {
             let mut fts_insert = transaction
                 .prepare("INSERT INTO chunks_fts(chunk_id,title,text) VALUES(?1,?2,?3)")
                 .map_err(|_| "could not prepare FTS write")?;
+            let mut expected = vec![0.0; settings.dim];
+            let mut vector = Vec::with_capacity(settings.dim * 4);
             for source in sources {
                 let mut git = if matches!(source.kind, SourceKind::Git) {
                     Some(crate::git_source::GitSource::admit(
@@ -295,15 +297,16 @@ mod owned {
                         check_interrupt(&cancel)?;
                         chunk_count += 1;
                         indexed_text = indexed_text.saturating_add(chunk.text.len());
-                        if chunk_count.saturating_mul(settings.dim) > hybrid::MAX_DIM_WORK
+                        if !hybrid::within_vector_budget(chunk_count, settings.dim)
                             || indexed_text > hybrid::MAX_TEXT_WORK
                         {
                             return Err("index would exceed proven hashing admission budget");
                         }
-                        let vector: Vec<u8> = hybrid::hash_embed(&chunk.text, settings.dim)
-                            .into_iter()
-                            .flat_map(|v| (v as f32).to_le_bytes())
-                            .collect();
+                        hybrid::hash_embed_into(&chunk.text, &mut expected);
+                        vector.clear();
+                        for value in &expected {
+                            vector.extend_from_slice(&(*value as f32).to_le_bytes());
+                        }
                         let tags = serde_json::to_string(&chunk.tags)
                             .map_err(|_| "could not encode chunk provenance")?;
                         chunk_insert

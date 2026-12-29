@@ -4,13 +4,13 @@ use crate::config::{self, Fallible, Source};
 use rustix::process::geteuid;
 use sha1::{Digest, Sha1};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{self, BufReader, Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -200,10 +200,199 @@ struct TreeEntry {
     name: String,
     id: String,
 }
+/// One isolated, sequential cat-file batch child per source. No new
+/// executable per object. Each response is strictly framed and independently
+/// hashed; any protocol, integrity, timeout or EOF error poisons/terminates
+/// the child instead of risking resynchronization to attacker-controlled data.
+struct GitBatch {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+    poisoned: bool,
+}
+const MAX_HEADER: usize = 128;
+const OBJECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn parse_header(header: &[u8], kind: &str, id: &str, limit: usize) -> Fallible<usize> {
+    let header = std::str::from_utf8(header).map_err(|_| "invalid Git batch header encoding")?;
+    let header = header
+        .strip_suffix('\n')
+        .ok_or("unterminated Git batch header")?;
+    let mut words = header.split(' ');
+    if words.next() != Some(id) || words.next() != Some(kind) {
+        return Err("pinned Git batch object ID or type mismatch");
+    }
+    let raw = words.next().ok_or("Git batch object size missing")?;
+    let size = raw
+        .parse::<usize>()
+        .map_err(|_| "invalid Git batch object size")?;
+    if words.next().is_some() || raw != size.to_string() || size > limit {
+        return Err("noncanonical or excessive Git batch header");
+    }
+    Ok(size)
+}
+fn read_exact_bounded(
+    reader: &mut impl Read,
+    mut buffer: &mut [u8],
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Fallible<()> {
+    while !buffer.is_empty() {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            return Err("offline Git batch interrupted or exceeded budget");
+        }
+        match reader.read(buffer) {
+            Ok(0) => return Err("unexpected EOF from Git batch"),
+            Ok(n) => {
+                buffer = &mut buffer[n..];
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(1))
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("Git batch read failed"),
+        }
+    }
+    Ok(())
+}
+fn read_object_frame(
+    reader: &mut impl Read,
+    kind: &str,
+    id: &str,
+    limit: usize,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Fallible<Vec<u8>> {
+    let mut header = Vec::with_capacity(64);
+    while header.len() < MAX_HEADER {
+        let mut b = [0u8; 1];
+        read_exact_bounded(reader, &mut b, deadline, cancel)?;
+        header.push(b[0]);
+        if b[0] == b'\n' {
+            break;
+        }
+    }
+    let size = parse_header(&header, kind, id, limit)?;
+    let mut bytes = vec![0u8; size];
+    read_exact_bounded(reader, &mut bytes, deadline, cancel)?;
+    let mut delimiter = [0u8; 1];
+    read_exact_bounded(reader, &mut delimiter, deadline, cancel)?;
+    if delimiter != [b'\n'] {
+        return Err("invalid Git batch frame delimiter");
+    }
+    let mut h = Sha1::new();
+    h.update(format!("{kind} {size}\0").as_bytes());
+    h.update(&bytes);
+    if format!("{:x}", h.finalize()) != id {
+        return Err("Git object content does not match pinned object ID");
+    }
+    Ok(bytes)
+}
+
+impl GitBatch {
+    fn start(context: &Path, objects: &Path) -> Fallible<Self> {
+        use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+        let mut cmd = Command::new("/usr/bin/git");
+        cmd.env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OBJECT_DIRECTORY", objects)
+            .current_dir(context)
+            .arg("--git-dir")
+            .arg(context)
+            .arg("--no-replace-objects")
+            .arg("cat-file")
+            .arg("--batch")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = cmd
+            .spawn()
+            .map_err(|_| "fixed local Git executable unavailable")?;
+        let io_setup = (|| -> Fallible<(ChildStdin, ChildStdout)> {
+            let input = child.stdin.take().ok_or("Git batch stdin unavailable")?;
+            let output = child.stdout.take().ok_or("Git batch stdout unavailable")?;
+            fcntl_setfl(
+                &input,
+                fcntl_getfl(&input).map_err(|_| "Git batch flags unavailable")? | OFlags::NONBLOCK,
+            )
+            .map_err(|_| "Git batch stdin mode unavailable")?;
+            fcntl_setfl(
+                &output,
+                fcntl_getfl(&output).map_err(|_| "Git batch flags unavailable")? | OFlags::NONBLOCK,
+            )
+            .map_err(|_| "Git batch stdout mode unavailable")?;
+            Ok((input, output))
+        })();
+        match io_setup {
+            Ok((input, output)) => Ok(Self {
+                child,
+                input: Some(input),
+                output: BufReader::new(output),
+                poisoned: false,
+            }),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(e)
+            }
+        }
+    }
+    fn stop(&mut self) {
+        self.poisoned = true;
+        self.input.take();
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    fn object(
+        &mut self,
+        kind: &str,
+        id: &str,
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Fallible<Vec<u8>> {
+        if self.poisoned {
+            return Err("Git batch is closed after failed admission");
+        }
+        let result = (|| {
+            let input = self.input.as_mut().ok_or("Git batch stdin closed")?;
+            // Full SHA only; single short request, never user-controlled
+            // command syntax or an unbounded stdin queue.
+            input
+                .write_all(format!("{id}\n").as_bytes())
+                .map_err(|_| "Git batch write failed")?;
+            read_object_frame(
+                &mut self.output,
+                kind,
+                id,
+                limit,
+                Instant::now() + OBJECT_TIMEOUT,
+                cancel,
+            )
+        })();
+        if result.is_err() {
+            self.stop();
+        }
+        result
+    }
+}
+impl Drop for GitBatch {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 pub struct GitSource<'a> {
     source: &'a Source,
     objects: PathBuf,
-    context: PathBuf,
+    batch: RefCell<GitBatch>,
     root_id: (u64, u64),
     objects_id: (u64, u64),
     tree: String,
@@ -213,7 +402,7 @@ pub struct GitSource<'a> {
     explored: usize,
     cancel: &'a AtomicBool,
     started: Instant,
-    commands: Cell<usize>,
+    requests: Cell<usize>,
 }
 impl<'a> GitSource<'a> {
     pub fn admit(source: &'a Source, stage: &Path, cancel: &'a AtomicBool) -> Fallible<Self> {
@@ -238,10 +427,11 @@ impl<'a> GitSource<'a> {
             "[core]\nrepositoryformatversion = 0\nbare = true\n",
         )
         .map_err(|_| "could not create isolated Git configuration")?;
+        let batch = GitBatch::start(&context, &objects)?;
         let mut this = Self {
             source,
             objects,
-            context,
+            batch: RefCell::new(batch),
             root_id: (root.dev(), root.ino()),
             objects_id: (obj.dev(), obj.ino()),
             tree: String::new(),
@@ -251,7 +441,7 @@ impl<'a> GitSource<'a> {
             explored: 0,
             cancel,
             started: Instant::now(),
-            commands: Cell::new(0),
+            requests: Cell::new(0),
         };
         let commit = this.object(
             "commit",
@@ -281,94 +471,20 @@ impl<'a> GitSource<'a> {
         }
         Ok(())
     }
-    fn git(&self, args: &[&str], limit: usize) -> Fallible<Vec<u8>> {
-        self.verify_roots()?;
-        self.commands.set(self.commands.get() + 1);
-        if self.commands.get() > 4096 || self.started.elapsed() > Duration::from_secs(30) {
-            return Err("offline Git source exceeded command or wall budget");
-        }
-        let mut cmd = Command::new("/usr/bin/git");
-        cmd.env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_OBJECT_DIRECTORY", &self.objects)
-            .current_dir(&self.context)
-            .arg("--git-dir")
-            .arg(&self.context)
-            .arg("--no-replace-objects")
-            .arg("cat-file")
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = cmd
-            .spawn()
-            .map_err(|_| "fixed local Git executable unavailable")?;
-        let stdout = child.stdout.take().ok_or("Git stdout unavailable")?;
-        let reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout
-                .take(limit as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
-        });
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) => {}
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err("Git child wait failed");
-                }
-            }
-            if self.cancel.load(Ordering::Relaxed) || start.elapsed() > Duration::from_secs(3) {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err("offline Git command interrupted or exceeded budget");
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        let bytes = reader
-            .join()
-            .map_err(|_| "Git output reader failed")?
-            .map_err(|_| "Git output read failed")?;
-        if !status?.success() || bytes.len() > limit {
-            return Err("offline Git object missing or exceeded output budget");
-        }
-        self.verify_roots()?;
-        Ok(bytes)
-    }
     fn object(&self, kind: &str, id: &str, limit: usize) -> Fallible<Vec<u8>> {
         if !hex_id(id) {
             return Err("invalid Git object ID");
         }
-        let actual_type = self.git(&["-t", id], 32)?;
-        if std::str::from_utf8(&actual_type).ok().map(str::trim) != Some(kind) {
-            return Err("pinned Git object type mismatch");
+        self.verify_roots()?;
+        self.requests.set(self.requests.get() + 1);
+        if self.requests.get() > 4096 || self.started.elapsed() > Duration::from_secs(30) {
+            return Err("offline Git source exceeded object or wall budget");
         }
-        let bytes = self.git(&["-s", id], 32)?;
-        let size = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .filter(|s| *s <= limit)
-            .ok_or("Git object size exceeds budget or invalid")?;
-        let bytes = self.git(&[kind, id], limit)?;
-        if bytes.len() != size {
-            return Err("Git object size changed");
-        }
-        let mut h = Sha1::new();
-        h.update(format!("{kind} {size}\0").as_bytes());
-        h.update(&bytes);
-        if format!("{:x}", h.finalize()) != id {
-            return Err("Git object content does not match pinned object ID");
-        }
+        let bytes = self
+            .batch
+            .borrow_mut()
+            .object(kind, id, limit, self.cancel)?;
+        self.verify_roots()?;
         Ok(bytes)
     }
     fn tree(&mut self, id: &str) -> Fallible<Vec<TreeEntry>> {
@@ -550,5 +666,81 @@ impl<'a> GitSource<'a> {
             return Err("Git citation URL exceeds limit");
         }
         Ok(url)
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    #[test]
+    fn batch_header_and_framed_hash_refuse_malformed_truncated_or_oversize() {
+        let data = b"fixture";
+        let mut h = Sha1::new();
+        h.update(b"blob 7\0");
+        h.update(data);
+        let id = format!("{:x}", h.finalize());
+        let header = format!("{id} blob 7\n");
+        assert_eq!(parse_header(header.as_bytes(), "blob", &id, 7).unwrap(), 7);
+        for bad in [
+            format!("{id} missing\n"),
+            format!("{id} tree 7\n"),
+            format!("{id} blob 07\n"),
+            format!("{id} blob 8\n"),
+            format!("{id} blob 7 extra\n"),
+            format!("{id} blob -1\n"),
+            format!("{id} blob 7"),
+            format!("{} blob 7\n", "a".repeat(40)),
+        ] {
+            assert!(parse_header(bad.as_bytes(), "blob", &id, 7).is_err());
+        }
+        let cancel = AtomicBool::new(false);
+        let good = [header.as_bytes(), data, b"\n"].concat();
+        assert_eq!(
+            read_object_frame(
+                &mut io::Cursor::new(good.clone()),
+                "blob",
+                &id,
+                7,
+                Instant::now() + OBJECT_TIMEOUT,
+                &cancel
+            )
+            .unwrap(),
+            data
+        );
+        for bad in [
+            &good[..good.len() - 1],
+            &good[..header.len() + 3],
+            &[header.as_bytes(), b"changed", b"\n"].concat(),
+            &[header.as_bytes(), data, b"X"].concat(),
+        ] {
+            assert!(read_object_frame(
+                &mut io::Cursor::new(bad),
+                "blob",
+                &id,
+                7,
+                Instant::now() + OBJECT_TIMEOUT,
+                &cancel
+            )
+            .is_err());
+        }
+        assert!(read_object_frame(
+            &mut io::Cursor::new(good.clone()),
+            "blob",
+            &id,
+            7,
+            Instant::now(),
+            &cancel
+        )
+        .is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(read_object_frame(
+            &mut io::Cursor::new(good),
+            "blob",
+            &id,
+            7,
+            Instant::now() + OBJECT_TIMEOUT,
+            &cancel
+        )
+        .is_err());
     }
 }
