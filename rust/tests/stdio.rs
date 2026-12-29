@@ -202,6 +202,10 @@ fn public_host_handshake_and_actual_read_only_tools() {
     assert_eq!(status["by_project"], json!({"wawona":1}));
     assert_eq!(status["read_only"], true);
     assert_eq!(status["embed_backend"], "not-admitted");
+    assert_eq!(status["model"], Value::Null);
+    assert_eq!(status["admitted_embedding"], Value::Null);
+    assert_eq!(status["embed_dim"], Value::Null);
+    assert_eq!(status["requested_model_metadata"], "BAAI/bge-small-en-v1.5");
     assert_eq!(status["last_indexed"], Value::Null);
     assert_eq!(
         tool_json(&frames, 6),
@@ -980,7 +984,12 @@ fn admitted_hashing_hybrid_real_rrf_citations_filters_and_cache() {
         ],
         "8",
     );
-    assert_eq!(status_json(&frames, 2)["hybrid_search_supported"], false);
+    let pending = status_json(&frames, 2);
+    assert_eq!(pending["hybrid_search_supported"], false);
+    assert_eq!(pending["model"], Value::Null);
+    assert_eq!(pending["embed_dim"], Value::Null);
+    assert_eq!(pending["admitted_embedding"], Value::Null);
+    assert_eq!(pending["requested_embed_dim"], 8);
     let results = tool_json(&frames, 3);
     assert_eq!(results[0]["path"], "knowledge/one.md");
     assert_eq!(results[0]["score"], 0.1828);
@@ -992,7 +1001,14 @@ fn admitted_hashing_hybrid_real_rrf_citations_filters_and_cache() {
     assert_eq!(results, tool_json(&frames, 5));
     assert_eq!(tool_json(&frames, 6).as_array().unwrap().len(), 4);
     assert_eq!(status_json(&frames, 7)["hybrid_search_supported"], true);
-    assert_eq!(status_json(&frames, 7)["embed_backend"], "hashing");
+    let admitted = status_json(&frames, 7);
+    assert_eq!(admitted["embed_backend"], "hashing");
+    assert_eq!(admitted["model"], Value::Null);
+    assert_eq!(admitted["embed_dim"], 8);
+    assert_eq!(
+        admitted["admitted_embedding"],
+        json!({"backend":"hashing","algorithm":"python-md5-ascii-lower-l2-v1","format":"f32-le","model_metadata":"BAAI/bge-small-en-v1.5","dimension":8})
+    );
 }
 
 #[test]
@@ -1118,6 +1134,8 @@ fn hybrid_refuses_legacy_wrong_metadata_mixed_and_malformed_vectors() {
             false,
             "fault={fault}"
         );
+        assert_eq!(status_json(&frames, 3)["admitted_embedding"], Value::Null);
+        assert_eq!(status_json(&frames, 3)["model"], Value::Null);
         assert!(!frames[1].to_string().contains("HIDDEN-FIXTURE"));
     }
 }
@@ -1173,6 +1191,9 @@ fn cached_fts_and_hashing_admission_reject_replaced_snapshot() {
     let status = status_json(&[bad], 6);
     assert_eq!(status["state"], "invalid");
     assert_eq!(status["hybrid_search_supported"], false);
+    assert_eq!(status["admitted_embedding"], Value::Null);
+    assert_eq!(status["embed_dim"], Value::Null);
+    assert_eq!(status["hybrid_state"], "unavailable");
     drop(input);
     assert!(child.wait().unwrap().success());
 }

@@ -376,7 +376,9 @@ impl Store {
         let base = json!({"transport":"stdio", "read_only":true, "indexing_supported":false, "local_index_cli_supported":cfg!(any(target_os="macos",target_os="linux")),
                           "embed_backend":if hashing_admitted {"hashing"} else {"not-admitted"}, "vector_backend":if hashing_admitted {"bruteforce"} else {"not-admitted"},
                           "lexical_backend":"fts5-requires-authorized-consistent-snapshot", "hybrid_search_supported":hashing_admitted,
-                          "model":settings.model,"embed_dim":settings.dim});
+                          "model":Value::Null, "requested_model_metadata":settings.model, "requested_embed_dim":settings.dim,
+                          "embed_dim":if hashing_admitted {json!(settings.dim)} else {Value::Null},
+                          "admitted_embedding":if hashing_admitted {json!({"backend":"hashing", "algorithm":crate::hybrid::VERSION, "format":crate::hybrid::FORMAT, "model_metadata":settings.model, "dimension":settings.dim})} else {Value::Null}});
         let db = match self.connection() {
             Ok(db) => db,
             Err(reason) => {
@@ -387,7 +389,7 @@ impl Store {
                 };
                 return merge(
                     base,
-                    json!({"state":state,"error":reason,"hybrid_search_supported":false,"embed_backend":"not-admitted","vector_backend":"not-admitted"}),
+                    json!({"state":state,"error":reason,"hybrid_search_supported":false,"embed_backend":"not-admitted","vector_backend":"not-admitted","embed_dim":Value::Null,"admitted_embedding":Value::Null,"hybrid_state":"unavailable"}),
                 );
             }
         };
@@ -403,7 +405,7 @@ impl Store {
             Ok(value) => merge(base, value),
             Err(reason) => merge(
                 base,
-                json!({"state":"invalid","error":reason,"hybrid_search_supported":false,"embed_backend":"not-admitted","vector_backend":"not-admitted"}),
+                json!({"state":"invalid","error":reason,"hybrid_search_supported":false,"embed_backend":"not-admitted","vector_backend":"not-admitted","embed_dim":Value::Null,"admitted_embedding":Value::Null,"hybrid_state":"unavailable"}),
             ),
         }
     }

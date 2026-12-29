@@ -435,12 +435,21 @@ fetches, reads a worktree, follows a submodule or uses a user's live index.
 
 ```sh
 rust/tests/public_corpus_qualification.sh \
-  /absolute/already-available-public-Wawona-repo \
+  /absolute/trusted-public-Wawona-bare-mirror/objects \
   rust/target/release/wwn-mcp-rust /absolute/existing-output-parent
 ```
 
 Requires Git, Bash and jq for the qualification assertions (not the MCP
-runtime). The script copies only the selected commit, complete ancestor tree
+runtime). Supply an explicitly trusted, owner-controlled, offline public Git
+object directory, not the repository or a worktree. Source reads use a
+disposable bare context with only this `GIT_OBJECT_DIRECTORY`; original
+repository configs/includes/refs are never loaded. Alternate/info
+extensions, promisor packs, symlinks, hardlinks and group/world-writable
+source directory metadata refuse before any object read. The operator must
+seal the source offline; this does not protect against concurrent hostile
+same-user modification of an arbitrary object database.
+
+The script copies only the selected commit, complete ancestor tree
 bytes, ten explicitly enumerated documentation/manifest blobs and the public
 `.gitattributes` metadata required by Git's tree validation. Each object is
 recomputed and matched to its original ID. This bounded literal-scope object
@@ -449,7 +458,8 @@ is not a new fabricated commit. No network or user Git settings are admitted.
 Raw object copying has a 25 MiB total cap and 1 MiB individual cap. The original
 source checkout and any existing snapshots are never modified.
 
-At candidate `0a589d34e072387fef3816b6e308efe27379862c`:
+Initial receipt at candidate `0a589d34e072387fef3816b6e308efe27379862c`
+(before the stricter source-input and explicit model-status correction):
 
 - 17 public Git objects, 64,729 raw bytes, ten selected files; 50 actual
   chunks (46 docs / 4 text), 384-dimensional deterministic hashing vectors,
@@ -485,6 +495,27 @@ North Star gate #295 `a2d91220f7957419573f000c64d855016971e449`.
 The latter two locally inspected draft objects separately address longevity
 rules and retention of platform identities/laws; they are not merged into
 this development snapshot and were not indexed as if they were.
+Security/status follow-up replay: the same exact 17 public objects were
+supplied in a standalone object-directory fixture whose neighboring Git
+config was intentionally malformed. The fixed disposable source context
+admitted all ten files without reading that original config. Object ledger,
+SQLite and exact chunk response SHA-256s are unchanged; the updated protocol
+response SHA-256 is
+`34ba1c1a090c3aee197271b95c16b8b000b21bb13c02337c4e9045eb85fd38a5`.
+Status now explicitly reports `model: null` (no learned model loaded),
+`requested_model_metadata` and `requested_embed_dim` as settings, and no
+`admitted_embedding` or `embed_dim` until actual hash admission. Once admitted,
+`admitted_embedding` identifies deterministic feature hashing, algorithm
+`python-md5-ascii-lower-l2-v1`, `f32-le`, verified dimension and matching
+metadata label. A replaced/invalid snapshot clears all admitted fields.
+The configured BAAI label is provenance metadata only, never a BGE claim.
+
+The independent synthetic input rejection fixture can be reproduced with:
+
+```sh
+rust/tests/public_source_rejection.sh rust/target/release/wwn-mcp-rust
+```
+
 A typed capability API must distinguish intended scope, policy limits,
 implementation claims and actual independent evidence at a resolved pin.
 It remains unavailable rather than hardcoding the obsolete catalog or
