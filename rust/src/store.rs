@@ -296,6 +296,23 @@ impl Store {
     }
 
     pub fn search_hybrid(&mut self, settings: &Settings, args: LexicalArgs) -> Fallible<Value> {
+        self.hybrid_query(settings, args, false)
+    }
+
+    pub fn search_architecture(
+        &mut self,
+        settings: &Settings,
+        args: LexicalArgs,
+    ) -> Fallible<Value> {
+        self.hybrid_query(settings, args, true)
+    }
+
+    fn hybrid_query(
+        &mut self,
+        settings: &Settings,
+        args: LexicalArgs,
+        architecture: bool,
+    ) -> Fallible<Value> {
         validate_search(&args)?;
         let pattern = lexical_match(&args.query)?;
         crate::hybrid::check_metadata(self.connection()?, settings)?;
@@ -309,12 +326,27 @@ impl Store {
                     admission.hashing = true;
                 }
                 set_budget(db)?;
-                let result = crate::hybrid::search(db, settings, args, &pattern)?;
+                let result = if architecture {
+                    crate::hybrid::architecture(db, settings, args, &pattern)?
+                } else {
+                    crate::hybrid::search(db, settings, args, &pattern)?
+                };
                 identity.verify()?;
                 Ok(result)
             }
             _ => Err("dataset unavailable"),
         }
+    }
+
+    pub fn list_protocols(
+        &mut self,
+        family: Option<String>,
+        stability: Option<String>,
+    ) -> Fallible<Value> {
+        crate::catalog::list_protocols(self.connection()?, family, stability, VISIBLE)
+    }
+    pub fn get_protocol(&mut self, name: &str) -> Fallible<Value> {
+        crate::catalog::get_protocol(self.connection()?, name, VISIBLE)
     }
 
     pub fn list_projects(&mut self) -> Fallible<Value> {

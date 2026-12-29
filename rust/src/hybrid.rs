@@ -1,5 +1,6 @@
 //! Read-only parity with the public Python hashing fallback, not BGE.
 //! MD5 is used exclusively to reproduce deterministic feature hashing.
+use crate::catalog::{parse_tags, SearchRow, RESULT_COLUMNS};
 use crate::config::{Fallible, Settings};
 use crate::store::{meta, LexicalArgs};
 use md5::{Digest, Md5};
@@ -144,12 +145,12 @@ fn path_boost(path: &str, source: &str) -> f64 {
     }
 }
 
-pub fn search(
+fn rank(
     db: &Connection,
     settings: &Settings,
-    args: LexicalArgs,
+    args: &LexicalArgs,
     pattern: &str,
-) -> Fallible<Value> {
+) -> Fallible<Vec<(String, f64)>> {
     let started = Instant::now();
     let pool = (args.top_k * 6).max(40) as usize;
     let mut fts = Vec::<String>::new();
@@ -214,71 +215,97 @@ pub fn search(
         }
     }
     scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(scores)
+}
+
+fn format_ranked(
+    db: &Connection,
+    args: &LexicalArgs,
+    scores: &[(String, f64)],
+) -> Fallible<Vec<(Value, f64)>> {
     let mut results = Vec::<(Value, f64)>::new();
-    let mut stmt=db.prepare("SELECT project,source,kind,lang,path,title,text,start_line,end_line,url,license,tags FROM chunks WHERE chunk_id=?1 COLLATE BINARY").map_err(|_|"hybrid result schema unavailable")?;
+    let mut stmt = db
+        .prepare(&format!(
+            "SELECT {RESULT_COLUMNS} FROM chunks WHERE chunk_id=?1 COLLATE BINARY"
+        ))
+        .map_err(|_| "hybrid result schema unavailable")?;
     for (id, score) in scores {
         let row = stmt
-            .query_row([id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, u32>(7)?,
-                    r.get::<_, u32>(8)?,
-                    r.get::<_, Option<String>>(9)?,
-                    r.get::<_, Option<String>>(10)?,
-                    r.get::<_, Option<String>>(11)?,
-                ))
-            })
+            .query_row([id], SearchRow::read)
             .map_err(|_| "hybrid result row invalid")?;
-        let (project, source, kind, lang, path, title, body, start, end, url, license, tags) = row;
-        if args.kind.as_ref().is_some_and(|v| *v != kind)
-            || args.project.as_ref().is_some_and(|v| *v != project)
-            || args.lang.as_ref().is_some_and(|v| Some(v) != lang.as_ref())
+        if args.kind.as_ref().is_some_and(|v| *v != row.kind)
+            || args.project.as_ref().is_some_and(|v| *v != row.project)
+            || args
+                .lang
+                .as_ref()
+                .is_some_and(|v| Some(v) != row.lang.as_ref())
         {
             continue;
         }
-        let tags = parse_tags(tags.as_deref(), license.as_deref())?;
-        let citation = format!(
-            "{project}/{kind} {path}:{start}-{end}{}",
-            url.as_ref().map(|u| format!(" ({u})")).unwrap_or_default()
-        );
-        let snippet: String = body.chars().take(1200).collect();
-        let score = score + path_boost(&path, &source);
-        results.push((json!({"title":title,"project":project,"kind":kind,"lang":lang,"path":path,"lines":[start,end],
-            "url":url,"license":license,"tags":tags,"citation":citation,"snippet":snippet,
-            "score":(score*10000.0).round_ties_even()/10000.0}),score));
+        let score = score + path_boost(&row.path, &row.source);
+        results.push((row.format(score)?, score));
         if results.len() >= args.top_k as usize * 2 {
             break;
         }
     }
     results.sort_by(|a, b| b.1.total_cmp(&a.1));
-    Ok(json!(results
+    results.truncate(args.top_k as usize);
+    Ok(results)
+}
+pub fn search(
+    db: &Connection,
+    settings: &Settings,
+    args: LexicalArgs,
+    pattern: &str,
+) -> Fallible<Value> {
+    let scores = rank(db, settings, &args, pattern)?;
+    Ok(json!(format_ranked(db, &args, &scores)?
         .into_iter()
-        .take(args.top_k as usize)
-        .map(|v| v.0)
+        .map(|r| r.0)
         .collect::<Vec<_>>()))
 }
 
-fn parse_tags(tags: Option<&str>, license: Option<&str>) -> Fallible<Value> {
-    let tags = tags.unwrap_or("{}");
-    if tags.len() > 8192 || license.is_some_and(|v| v.len() > 256) {
-        return Err("hybrid result metadata exceeds limit");
+/// Matches the public get_architecture project order and per-project pool;
+/// all branches have the same query and pool, so rank once, not nine times.
+/// Final sorting uses unrounded scores, not the formatted 4-decimal value.
+pub fn architecture(
+    db: &Connection,
+    settings: &Settings,
+    mut args: LexicalArgs,
+    pattern: &str,
+) -> Fallible<Value> {
+    const PROJECTS: [&str; 9] = [
+        "wawona",
+        "ios-shell",
+        "weston",
+        "iland",
+        "waypipe",
+        "coreutils",
+        "niri",
+        "kmscube",
+        "ssh",
+    ];
+    let limit = args.top_k as usize;
+    args.top_k = ((args.top_k + 4) / 5).max(2);
+    args.kind = Some("docs".into());
+    let scores = rank(db, settings, &args, pattern)?;
+    let mut combined = Vec::<(Value, f64)>::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for project in PROJECTS {
+        args.project = Some(project.into());
+        for (value, score) in format_ranked(db, &args, &scores)? {
+            let citation = value["citation"]
+                .as_str()
+                .ok_or("missing result citation")?;
+            if seen.insert(citation.to_owned()) {
+                combined.push((value, score));
+            }
+        }
     }
-    let tags: Value = serde_json::from_str(if tags.is_empty() { "{}" } else { tags })
-        .map_err(|_| "malformed result tags")?;
-    if !tags.is_object()
-        || tags.as_object().is_some_and(|o| {
-            o.len() > 64
-                || o.iter()
-                    .any(|(k, v)| k.len() > 128 || v.as_str().is_none_or(|s| s.len() > 1024))
-        })
-    {
-        return Err("malformed result tags");
-    }
-    Ok(tags)
+    combined.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(json!(combined
+        .into_iter()
+        .take(limit)
+        .map(|r| r.0)
+        .collect::<Vec<_>>()))
 }

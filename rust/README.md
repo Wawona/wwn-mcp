@@ -66,8 +66,8 @@ successful corpus.
 | `resources/templates/list` | Empty because there are no resource templates |
 | `search_lexical` (candidate-only diagnostic) | Real SQLite FTS5 BM25, exact public Python ASCII tokenization; filters before limit; deterministic chunk-ID tie break; only fully authorized consistent snapshots |
 | `search` | Hybrid FTS5 + exact Python hashing fallback + cosine/RRF/path boosts/filters; explicitly proven hashing snapshots only; not BGE/fastembed |
-| `search_docs`, `search_code`, `find_symbol`, `get_architecture` | **Missing:** convenience/routing APIs; same hybrid core remains to be wired and verified |
-| `list_protocols`, `get_protocol` | **Missing:** protocol query and typed result parity |
+| `search_docs`, `search_code`, `find_symbol`, `get_architecture` | Real admitted hashing-only hybrid filters and curated multi-project architecture aggregation with citation deduplication and raw-score sorting |
+| `list_protocols`, `get_protocol` | Actual manifest-authorized typed protocol rows, exact name/interface, family/stability and distinct/format semantics; corpus-only, not runtime conformance |
 | `list_patches`, `get_patch`, `wwn://patches` | **Missing:** actual patch inventory |
 | `list_repos`, `where_to_edit`, `get_capability` | **Missing:** contribution routing/capability contracts |
 | `fetch`, `index` | **Missing:** corpus fetch, incremental write, embed, backup/reset and atomic replacement |
@@ -161,6 +161,11 @@ with Python-compatible citation/snippet formatting and top_k bounded to 32.
 The hash query is deterministic but not semantic BGE similarity. Hybrid
 admission/vector scanning is bounded at 4 million dimension components,
 16 MiB indexed text during admission, and per-operation query/wall limits.
+At dim384, the component budget allows at most 10,416 chunks before another
+limit may block admission. A larger real index (e.g. 30,000 chunks) is
+explicitly **not qualified** by this candidate; the request fails instead of
+returning truncated or falsely complete results. Future vector indexing and
+budget design must qualify the full production corpus.
 The result pool is bounded; warm queries do not redo all embedding proofs.
 Resource status reports hashing support only after successful admission.
 
@@ -169,8 +174,24 @@ original hashing implementation and no model/extension load):
 ```sh
 python3 rust/tests/hybrid_oracle.py rust/target/release/wwn-mcp-rust
 ```
-Synthetic only: 521 chunks/dim384, 16 exact result comparisons and real elapsed
-cold/warm subprocess times; not a production benchmark.
+Synthetic only: 534 chunks/dim384, 16 exact hybrid comparisons and 20 exact
+typed-tool comparisons against actual public Python tool bodies (no FastMCP
+or model download), plus real elapsed cold/warm subprocess times; not a
+production benchmark. The architecture oracle covers all nine curated
+projects, duplicate citations, ranking and filters.
+
+Protocol lookup operates on validated manifest-scoped chunks without requiring
+FTS or an embedding model. Invalid tags fail closed; unknown/disabled and
+mismatched-source rows are excluded before tags are interpreted. Protocol
+inventory/lookup are bounded at 4,096 scanned rows and 512 returned entries
+plus the serialized response limit. These tools return indexed documentation,
+not a current platform registry or conformance claim.
+
+The static contributor routing/capability API remains unimplemented in this
+checkpoint. The public historical catalog still contains obsolete Nix,
+wwn-ssh and platform assertions; do not present it as live North Star
+authority. Preserve it as a separately versioned historical source when
+porting and distinguish it from current executable capability admission.
 
 Next: actual BGE-compatible retrieval and metadata migration/indexing are
 still missing; transactional indexing and backup/refusal tests remain open.

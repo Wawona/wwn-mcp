@@ -1,3 +1,4 @@
+mod catalog;
 mod config;
 mod hybrid;
 mod store;
@@ -34,6 +35,72 @@ struct DocumentArgs {
     reference: String,
     start: Option<u32>,
     end: Option<u32>,
+}
+
+fn default_top_k() -> u32 {
+    8
+}
+fn default_symbol_k() -> u32 {
+    10
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchDocsArgs {
+    query: String,
+    project: Option<String>,
+    #[serde(default = "default_top_k")]
+    top_k: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchCodeArgs {
+    query: String,
+    project: Option<String>,
+    lang: Option<String>,
+    #[serde(default = "default_top_k")]
+    top_k: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymbolArgs {
+    name: String,
+    project: Option<String>,
+    #[serde(default = "default_symbol_k")]
+    top_k: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureArgs {
+    topic: String,
+    #[serde(default = "default_top_k")]
+    top_k: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProtocolFilters {
+    family: Option<String>,
+    stability: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProtocolName {
+    name: String,
+}
+
+fn alias_args(
+    query: String,
+    project: Option<String>,
+    lang: Option<String>,
+    kind: &str,
+    top_k: u32,
+) -> LexicalArgs {
+    LexicalArgs {
+        query,
+        kind: Some(kind.into()),
+        project,
+        lang,
+        top_k,
+    }
 }
 
 fn result(id: Value, body: Value) -> Value {
@@ -97,7 +164,19 @@ fn tools() -> Value {
            "lang":{"anyOf":[{"type":"string"},{"type":"null"}]},
            "top_k":{"type":"integer","minimum":1,"maximum":32,"default":8}},
            "required":["query"],"additionalProperties":false},
-         "annotations":{"readOnlyHint":true}}
+         "annotations":{"readOnlyHint":true}},
+        {"name":"search_docs","description":"Search documents with the explicitly admitted hashing-only hybrid backend.",
+         "inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":4096},"project":{"anyOf":[{"type":"string"},{"type":"null"}]},"top_k":{"type":"integer","minimum":1,"maximum":32,"default":8}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"search_code","description":"Search source code with the explicitly admitted hashing-only hybrid backend.",
+         "inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":4096},"project":{"anyOf":[{"type":"string"},{"type":"null"}]},"lang":{"anyOf":[{"type":"string"},{"type":"null"}]},"top_k":{"type":"integer","minimum":1,"maximum":32,"default":8}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"find_symbol","description":"Find a source-code symbol using the explicitly admitted hashing-only hybrid backend.",
+         "inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":4096},"project":{"anyOf":[{"type":"string"},{"type":"null"}]},"top_k":{"type":"integer","minimum":1,"maximum":32,"default":10}},"required":["name"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"get_architecture","description":"Retrieve curated architecture documents, hashing-only hybrid backend; does not prove current platform acceptance.",
+         "inputSchema":{"type":"object","properties":{"topic":{"type":"string","maxLength":4096},"top_k":{"type":"integer","minimum":1,"maximum":32,"default":8}},"required":["topic"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"list_protocols","description":"List indexed protocols from manifest-authorized sources, optionally filtered by family or stability. Corpus inventory, not runtime conformance.",
+         "inputSchema":{"type":"object","properties":{"family":{"anyOf":[{"type":"string"},{"type":"null"}]},"stability":{"anyOf":[{"type":"string"},{"type":"null"}]}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"get_protocol","description":"Retrieve indexed protocol or interface descriptions by exact name. Corpus inventory, not runtime support.",
+         "inputSchema":{"type":"object","properties":{"name":{"type":"string","maxLength":128}},"required":["name"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}
     ]})
 }
 
@@ -250,6 +329,57 @@ impl Server {
                     Some("search") => match serde_json::from_value::<LexicalArgs>(args) {
                         Ok(args) => tool_result(id, self.store.search_hybrid(&self.settings, args)),
                         Err(_) => error(id, -32602, "Invalid search arguments"),
+                    },
+                    Some("search_docs") => match serde_json::from_value::<SearchDocsArgs>(args) {
+                        Ok(a) => tool_result(
+                            id,
+                            self.store.search_hybrid(
+                                &self.settings,
+                                alias_args(a.query, a.project, None, "docs", a.top_k),
+                            ),
+                        ),
+                        Err(_) => error(id, -32602, "Invalid search_docs arguments"),
+                    },
+                    Some("search_code") => match serde_json::from_value::<SearchCodeArgs>(args) {
+                        Ok(a) => tool_result(
+                            id,
+                            self.store.search_hybrid(
+                                &self.settings,
+                                alias_args(a.query, a.project, a.lang, "code", a.top_k),
+                            ),
+                        ),
+                        Err(_) => error(id, -32602, "Invalid search_code arguments"),
+                    },
+                    Some("find_symbol") => match serde_json::from_value::<SymbolArgs>(args) {
+                        Ok(a) => tool_result(
+                            id,
+                            self.store.search_hybrid(
+                                &self.settings,
+                                alias_args(a.name, a.project, None, "code", a.top_k),
+                            ),
+                        ),
+                        Err(_) => error(id, -32602, "Invalid find_symbol arguments"),
+                    },
+                    Some("get_architecture") => {
+                        match serde_json::from_value::<ArchitectureArgs>(args) {
+                            Ok(a) => tool_result(
+                                id,
+                                self.store.search_architecture(
+                                    &self.settings,
+                                    alias_args(a.topic, None, None, "docs", a.top_k),
+                                ),
+                            ),
+                            Err(_) => error(id, -32602, "Invalid get_architecture arguments"),
+                        }
+                    }
+                    Some("list_protocols") => match serde_json::from_value::<ProtocolFilters>(args)
+                    {
+                        Ok(a) => tool_result(id, self.store.list_protocols(a.family, a.stability)),
+                        Err(_) => error(id, -32602, "Invalid list_protocols arguments"),
+                    },
+                    Some("get_protocol") => match serde_json::from_value::<ProtocolName>(args) {
+                        Ok(a) => tool_result(id, self.store.get_protocol(&a.name)),
+                        Err(_) => error(id, -32602, "Invalid get_protocol arguments"),
                     },
                     Some("search_lexical") => match serde_json::from_value::<LexicalArgs>(args) {
                         Ok(args) => tool_result(id, self.store.search_lexical(args)),

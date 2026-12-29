@@ -176,7 +176,18 @@ fn public_host_handshake_and_actual_read_only_tools() {
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["list_projects", "read_document", "search_lexical", "search"]
+        [
+            "list_projects",
+            "read_document",
+            "search_lexical",
+            "search",
+            "search_docs",
+            "search_code",
+            "find_symbol",
+            "get_architecture",
+            "list_protocols",
+            "get_protocol"
+        ]
     );
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["ref"]));
     assert_eq!(
@@ -1162,4 +1173,228 @@ fn cached_fts_and_hashing_admission_reject_replaced_snapshot() {
     assert_eq!(status["hybrid_search_supported"], false);
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn hashing_aliases_return_filtered_reference_results_and_refuse_legacy() {
+    let f = Fixture::new();
+    drop(hashing_fixture(&f));
+    let frames = run_hashing(
+        &f,
+        &[
+            tool(2, "search_docs", json!({"query":"alpha"})),
+            tool(3, "search", json!({"query":"alpha","kind":"docs"})),
+            tool(4, "search_code", json!({"query":"alpha","lang":"rust"})),
+            tool(
+                5,
+                "search",
+                json!({"query":"alpha","kind":"code","lang":"rust"}),
+            ),
+            tool(6, "find_symbol", json!({"name":"beta"})),
+            tool(
+                7,
+                "search",
+                json!({"query":"beta","kind":"code","top_k":10}),
+            ),
+            tool(8, "get_architecture", json!({"topic":"alpha","top_k":2})),
+            tool(
+                9,
+                "search",
+                json!({"query":"alpha","kind":"docs","project":"wawona","top_k":2}),
+            ),
+            tool(10, "search_docs", json!({"query":"alpha","kind":"code"})),
+            tool(11, "find_symbol", json!({"query":"beta"})),
+            tool(12, "get_architecture", json!({"topic":"alpha","top_k":33})),
+        ],
+        "8",
+    );
+    for (a, b) in [(2, 3), (4, 5), (6, 7), (8, 9)] {
+        assert_eq!(tool_json(&frames, a), tool_json(&frames, b));
+    }
+    for id in [10, 11] {
+        assert_eq!(frame(&frames, id)["error"]["code"], -32602);
+    }
+    tool_error(&frames, 12);
+    let db = Connection::open(f.path("index.sqlite")).unwrap();
+    db.execute(
+        "UPDATE meta SET value='fastembed' WHERE key='embed_backend'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let frames = run_hashing(
+        &f,
+        &[
+            tool(2, "search_docs", json!({"query":"alpha"})),
+            tool(3, "search_code", json!({"query":"alpha"})),
+            tool(4, "find_symbol", json!({"name":"alpha"})),
+            tool(5, "get_architecture", json!({"topic":"alpha"})),
+        ],
+        "8",
+    );
+    for id in 2..=5 {
+        tool_error(&frames, id);
+    }
+}
+
+fn add_protocol(
+    db: &Connection,
+    id: &str,
+    source: &str,
+    title: &str,
+    protocol: &str,
+    stability: Option<&str>,
+) {
+    Fixture::add_document(
+        db,
+        id,
+        source,
+        &format!("{protocol}.xml"),
+        &format!("protocol {protocol} :: interface {title}\n  request bind\n  event done"),
+    );
+    let mut tags = json!({"protocol":protocol,"interface":title});
+    if let Some(s) = stability {
+        tags["stability"] = json!(s);
+    }
+    db.execute("UPDATE chunks SET kind='protocol',lang='xml',title=?1,tags=?2,license='MIT' WHERE chunk_id=?3",
+        params![title,tags.to_string(),id]).unwrap();
+}
+
+#[test]
+fn protocol_inventory_exact_lookup_distinct_and_manifest_scope() {
+    let f = Fixture::new();
+    let db = f.db();
+    add_protocol(
+        &db,
+        "p1",
+        "fixture",
+        "wl_compositor",
+        "wayland",
+        Some("stable"),
+    );
+    add_protocol(
+        &db,
+        "p2",
+        "fixture",
+        "wl_surface",
+        "wayland",
+        Some("stable"),
+    );
+    add_protocol(
+        &db,
+        "p3",
+        "fixture",
+        "xdg_surface",
+        "xdg_shell",
+        Some("staging"),
+    );
+    add_protocol(&db, "p4", "fixture", "wp_example", "untagged", None);
+    add_protocol(
+        &db,
+        "p5",
+        "disabled",
+        "PRIVATE-INTERFACE",
+        "private-protocol",
+        Some("stable"),
+    );
+    add_protocol(
+        &db,
+        "p6",
+        "unknown",
+        "PRIVATE-UNKNOWN",
+        "unknown-protocol",
+        Some("stable"),
+    );
+    add_protocol(
+        &db,
+        "p7",
+        "fixture",
+        "PRIVATE-MISMATCH",
+        "wrong-project-protocol",
+        Some("stable"),
+    );
+    db.execute(
+        "UPDATE chunks SET project='private' WHERE chunk_id='p7'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE chunks SET tags='malformed-private' WHERE chunk_id='p5'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let frames = f.run(&[
+        init("2025-11-25"),
+        initialized(),
+        tool(2, "list_protocols", json!({})),
+        tool(
+            3,
+            "list_protocols",
+            json!({"family":"stable","stability":"stable"}),
+        ),
+        tool(
+            4,
+            "list_protocols",
+            json!({"family":"stable","stability":"staging"}),
+        ),
+        tool(5, "get_protocol", json!({"name":"wayland"})),
+        tool(6, "get_protocol", json!({"name":"wl_surface"})),
+        tool(7, "get_protocol", json!({"name":"private-protocol"})),
+        tool(8, "get_protocol", json!({"name":"nonexistent"})),
+        tool(9, "get_protocol", json!({"name":"wayland' OR 1=1"})),
+        tool(10, "list_protocols", json!({"family":3})),
+    ]);
+    assert_eq!(
+        tool_json(&frames, 2),
+        json!([
+            {"protocol":"untagged","source":"fixture","stability":null},
+            {"protocol":"wayland","source":"fixture","stability":"stable"},
+            {"protocol":"xdg_shell","source":"fixture","stability":"staging"}
+        ])
+    );
+    assert_eq!(tool_json(&frames, 3).as_array().unwrap().len(), 1);
+    assert_eq!(tool_json(&frames, 4), json!([]));
+    let results = tool_json(&frames, 5);
+    assert_eq!(results[0]["title"], "wl_compositor");
+    assert_eq!(results[1]["title"], "wl_surface");
+    assert_eq!(results[0]["score"], 0.0);
+    assert_eq!(
+        results[0]["citation"],
+        "wawona/protocol wayland.xml:1-3 (https://example.invalid/public-fixture)"
+    );
+    assert_eq!(results[1], tool_json(&frames, 6)[0]);
+    assert_eq!(tool_json(&frames, 7), json!([]));
+    assert_eq!(tool_json(&frames, 8), json!([]));
+    tool_error(&frames, 9);
+    assert_eq!(frame(&frames, 10)["error"]["code"], -32602);
+    assert!(!serde_json::to_string(&frames).unwrap().contains("PRIVATE"));
+}
+
+#[test]
+fn protocol_lookup_rejects_malformed_visible_metadata() {
+    let f = Fixture::new();
+    let db = f.db();
+    add_protocol(
+        &db,
+        "p1",
+        "fixture",
+        "wl_surface",
+        "wayland",
+        Some("stable"),
+    );
+    db.execute(
+        "UPDATE chunks SET tags=?1 WHERE chunk_id='p1'",
+        ["{\"protocol\":123}"],
+    )
+    .unwrap();
+    drop(db);
+    let frames = f.run(&[
+        init("2025-11-25"),
+        initialized(),
+        tool(2, "list_protocols", json!({})),
+        tool(3, "get_protocol", json!({"name":"wayland"})),
+    ]);
+    tool_error(&frames, 2);
+    tool_error(&frames, 3);
 }
